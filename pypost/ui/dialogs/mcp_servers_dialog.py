@@ -281,6 +281,7 @@ class McpServersDialog(QDialog):
             parent=self,
         )
         if dialog.exec():
+            config = None
             try:
                 config = dialog.configuration()
                 header_count = len(config.headers) if config.headers else 0
@@ -292,12 +293,8 @@ class McpServersDialog(QDialog):
                     header_count,
                 )
                 self._save_configuration(dialog, config)
-            except ValueError as exc:
-                logger.warning(
-                    "Failed to add MCP server %s: %s",
-                    getattr(config, "id", "unknown"),
-                    exc,
-                )
+            except (ValueError, RuntimeError) as exc:
+                self._log_save_failure("add", config, exc)
                 self._show_error(str(exc))
             else:
                 self.refresh()
@@ -323,6 +320,7 @@ class McpServersDialog(QDialog):
             parent=self,
         )
         if dialog.exec():
+            config = None
             try:
                 config = dialog.configuration()
                 header_count = len(config.headers) if config.headers else 0
@@ -334,12 +332,8 @@ class McpServersDialog(QDialog):
                     header_count,
                 )
                 self._save_configuration(dialog, config)
-            except ValueError as exc:
-                logger.warning(
-                    "Failed to update MCP server %s: %s",
-                    getattr(config, "id", "unknown"),
-                    exc,
-                )
+            except (ValueError, RuntimeError) as exc:
+                self._log_save_failure("update", config, exc)
                 self._show_error(str(exc))
             else:
                 self.refresh()
@@ -396,6 +390,22 @@ class McpServersDialog(QDialog):
         dialog = McpToolsOverviewDialog(collect_mcp_tool_overview([collection]), self)
         dialog.setWindowTitle(f"MCP Tools — {selected.name or selected.id}")
         dialog.exec()
+
+    @staticmethod
+    def _log_save_failure(
+        action: str,
+        config: McpServerConfiguration | None,
+        exc: BaseException,
+    ) -> None:
+        """Emit a structured, secret-free warning when saving an MCP server fails."""
+        logger.warning(
+            "mcp_server_save_failed action=%s server_id=%s error_type=%s category=%s stage=%s",
+            action,
+            getattr(config, "id", "unknown"),
+            type(exc).__name__,
+            getattr(exc, "category", "none") or "none",
+            getattr(exc, "stage", "none") or "none",
+        )
 
     def _show_error(self, message: str) -> None:
         QMessageBox.warning(self, "MCP server", message)
