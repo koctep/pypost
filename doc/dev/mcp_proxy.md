@@ -82,6 +82,7 @@ Encapsulates the Starlette web application and protocol forwarding logic:
   - `read_resource(uri)` -> connects upstream, calls `session.read_resource(uri)`.
 - Bridges dynamic environment variables via callable suppliers: `variable_supplier: Callable[[], dict[str, str]]` and `hidden_keys_supplier: Callable[[], set[str]]`.
 - Manages upstream connection context managers (`_connect_upstream`) and maps transport errors into standard MCP protocol error payloads.
+- Tracks operation lifecycle stage (`"initialize"` vs. `"call"`) and classifies non-cancellation failures via `classify_proxy_exception` (`pypost/core/mcp_proxy_error_classifier.py`) before recording sanitized structured error logs.
 - Records structured telemetry events to `MetricsTrackerProtocol` and detailed activity records to `McpActivityLog`.
 
 ### 2. Header Resolution & Sanitization Engine (`pypost/core/mcp_proxy_headers.py`)
@@ -121,6 +122,13 @@ When `AppSettings.mcp_execution_mode == "process"`, proxy servers run inside OS-
 - **IPC secret hygiene**: `TemplateService` (non-picklable Jinja2 environment and `lru_cache` closures) and `os.environ` stay strictly inside the child process (`spawn` inherits OS env without serializing it over IPC). `START` and `UPDATE_VARIABLES` IPC messages carry only raw header templates and variable/key snapshots.
 - **Live variable updates**: `UPDATE_VARIABLES` updates `_SnapshotStore` in place and emits `mcp_worker_variables_updated variable_count=%d hidden_count=%d` at `DEBUG` level (integer counts only; never key names, values, or `os.environ` contents), without exposing another worker's state or logging raw upstream URLs, header values, or variable snapshots.
 - See [MCP Process vs Thread Execution Mode](mcp_process_isolation.md) for full IPC and lifecycle details.
+
+### 6. Upstream Proxy Error Classifier (`pypost/core/mcp_proxy_error_classifier.py`, PYPOST-1564)
+Provides stateless, secret-free classification and bounded cause extraction for upstream proxy failures (with zero Qt or network dependencies, ensuring thread/process parity):
+- **`ProxyErrorCategory`**: Closed-set `str` enum classifying failures into `unresolved_variable`, `upstream_auth`, `upstream_server_error`, `upstream_http_error`, `timeout`, `tls_error`, `network_error`, `unsupported_capability`, `mcp_protocol`, and `unknown`.
+- **`classify_proxy_exception(exc, *, operation, stage)`**: Returns a frozen `ProxyFailureClassification` containing `category`, `operation`, `stage` (`"initialize"` or `"call"`), `exception_type`, optional `http_status`/`mcp_code`, bounded `causes` (`tuple[ProxyCauseSummary, ...]`), and `truncated`.
+- **`format_proxy_causes(causes)`**: Formats `causes` into a compact single-line `causes=...` string for structured logging (`"none"` when empty).
+- **`is_cancellation_exception(exc)`**: Identifies direct `asyncio.CancelledError` instances and cancellation-only `BaseExceptionGroup`s so cancellation propagates without being logged or counted as an error.
 
 ---
 
@@ -224,6 +232,75 @@ In the **MCP Servers** settings dialog (`McpServersDialog`), the editor dynamica
 ---
 
 ## Troubleshooting & Error Handling
+
+### Structured Upstream Failure Classification (PYPOST-1564)
+
+`MCPProxyServerImpl._dispatch_proxy_operation` classifies every non-cancellation upstream failure using `classify_proxy_exception` (`pypost/core/mcp_proxy_error_classifier.py`) and emits a single-line structured `ERROR` log via `_record_proxy_failure`:
+
+```text
+mcp_proxy_<operation>_<log_suffix> proxy=<name>[ tool=<tool_name>] duration_ms=<ms> category=<category> stage=<stage> error_type=<ExceptionType> http_status=<status|None> mcp_code=<code|None> causes=<causes>
+```
+
+- **`<operation>`**: `list_tools`, `call_tool`, `list_prompts`, `get_prompt`, `list_resources`, or `read_resource`.
+- **`<log_suffix>`**: `timeout` (`httpx.TimeoutException`, `TimeoutError`), `connect_error` (`httpx.ConnectError`, `httpx.NetworkError`), or `error` (all other failures).
+
+#### Lifecycle Stages (`stage`)
+
+| Stage | Scope in `_dispatch_proxy_operation` | Meaning |
+|---|---|---|
+| `initialize` | `_resolve_headers()` and `_connect_upstream()` (including `session.initialize()`) | Failure occurred before an initialized `ClientSession` was established. |
+| `call` | `await callback(session)` | Handshake succeeded; failure occurred while executing the forwarded MCP operation. |
+
+#### `ProxyErrorCategory` Reference
+
+Categories are listed in priority order (`_CATEGORY_PRIORITY`, lowest rank wins when an `ExceptionGroup` contains multiple causes):
+
+| Priority | Category (`ProxyErrorCategory`) | Matching Exceptions / Conditions | Populated Codes |
+|---|---|---|---|
+| 0 | `unresolved_variable` | `McpUnresolvedVariableError` | — |
+| 1 | `upstream_auth` | `httpx.HTTPStatusError` with HTTP `401` or `403` | `http_status` |
+| 2 | `upstream_server_error` | `httpx.HTTPStatusError` with HTTP `500`–`599` | `http_status` |
+| 3 | `upstream_http_error` | Other `httpx.HTTPStatusError` (e.g., other 4xx) | `http_status` |
+| 4 | `timeout` | `httpx.TimeoutException`, `TimeoutError` | — |
+| 5 | `tls_error` | `ssl.SSLError` (checked before `OSError`) | — |
+| 6 | `network_error` | `httpx.ConnectError`, `httpx.NetworkError`, `OSError` | — |
+| 7 | `unsupported_capability` | `McpError` with `METHOD_NOT_FOUND` (`-32601`) | `mcp_code` |
+| 8 | `mcp_protocol` | Any other `mcp.shared.exceptions.McpError` | `mcp_code` (if `int`) |
+| 9 | `unknown` | Any other unclassified exception | — |
+
+#### Bounded `causes` Traversal
+
+Because AnyIO task groups inside `streamable_http_client` and `sse_client` often wrap transport or protocol failures in `ExceptionGroup` / `BaseExceptionGroup`:
+- `classify_proxy_exception` performs a breadth-first traversal across `BaseExceptionGroup.exceptions`, `__cause__`, and `__context__` (when `__suppress_context__` is `False`).
+- Traversal is guarded by a visited `id(exc)` set to prevent reference cycles and bounded by `MAX_CAUSE_DEPTH = 5` and `MAX_CAUSE_COUNT = 8`. Exceeding either bound stops further expansion and sets `ProxyFailureClassification.truncated = True`.
+- `format_proxy_causes` formats each `ProxyCauseSummary` as `<ExceptionType>:<category>[:http=<status>][:mcp=<code>]`, joined by commas (or `none` if no child causes exist).
+
+#### Cancellation Preservation
+
+- `_dispatch_proxy_operation` checks `isinstance(exc, (KeyboardInterrupt, SystemExit)) or is_cancellation_exception(exc)` before classifying or logging.
+- `asyncio.CancelledError` and cancellation-only `BaseExceptionGroup`s are re-raised immediately without emitting `ERROR` logs, recording `McpActivityLog` entries, or incrementing error metrics.
+- Inside mixed `ExceptionGroup`s, `asyncio.CancelledError` children are skipped during cause traversal.
+
+#### Secret-Free Logging Guarantees
+
+- `classify_proxy_exception`, `ProxyCauseSummary`, and `ProxyFailureClassification` **never** read, store, or log `str(exc)`, upstream URLs (including query strings), request headers, or response bodies.
+- Only closed-set `ProxyErrorCategory` values, exception class names (`type(exc).__name__`), `LifecycleStage`, and integer `http_status` / `mcp_code` fields appear in structured error logs.
+
+#### Operator Diagnosis Flow
+
+1. **Check `stage`**:
+   - `stage=initialize`: Focus on header resolution, network/TLS reachability, upstream auth, or MCP handshake compatibility.
+   - `stage=call`: The upstream session initialized successfully; focus on the specific operation/tool, payload, or upstream runtime timeout.
+2. **Inspect `category`, `http_status`, and `mcp_code`**:
+   - `unresolved_variable`: Verify active PyPost environment variables and `env(...)` OS environment variables.
+   - `upstream_auth` (`http_status=401`/`403`): Check resolved auth headers, token expiration, and required `Bearer ` prefix.
+   - `tls_error`: Inspect upstream HTTPS certificate trust, hostname match, or TLS configuration.
+   - `network_error`: Verify `upstream_url`, DNS, firewall rules, and whether the upstream server is listening.
+   - `timeout`: Increase `timeout` on the proxy server configuration or investigate slow upstream responses (especially when `stage=call`).
+   - `upstream_server_error` (`5xx`) / `upstream_http_error` (`4xx`): Check upstream server health or endpoint path (`upstream_url` / `upstream_transport`).
+   - `unsupported_capability` (`mcp_code=-32601`): The upstream MCP server does not implement the requested capability (for example `list_prompts` or `list_resources`).
+   - `mcp_protocol`: Inspect `mcp_code` and `causes` for JSON-RPC/MCP protocol-level rejections from the upstream server.
+3. **Check `causes`**: If `error_type` is `ExceptionGroup` or `BaseExceptionGroup`, read `causes` to see the underlying transport/protocol exceptions that drove the primary `category`.
 
 ### Error Mapping Reference
 
