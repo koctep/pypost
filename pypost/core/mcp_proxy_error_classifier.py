@@ -138,6 +138,21 @@ def _iter_child_exceptions(exc: BaseException) -> list[BaseException]:
     return children
 
 
+def _candidate_sort_key(
+    category: ProxyErrorCategory,
+    http_status: int | None,
+    mcp_code: int | None,
+) -> tuple[int, int, int, int, int]:
+    """Return a deterministic comparison key for proxy failure candidates."""
+    return (
+        _CATEGORY_PRIORITY[category],
+        0 if http_status is not None else 1,
+        http_status if http_status is not None else 0,
+        0 if mcp_code is not None else 1,
+        mcp_code if mcp_code is not None else 0,
+    )
+
+
 def classify_proxy_exception(
     exc: BaseException,
     *,
@@ -152,6 +167,7 @@ def classify_proxy_exception(
     best_category = root_category
     best_http_status = root_http_status
     best_mcp_code = root_mcp_code
+    best_key = _candidate_sort_key(best_category, best_http_status, best_mcp_code)
 
     causes: list[ProxyCauseSummary] = []
     truncated = False
@@ -188,10 +204,12 @@ def classify_proxy_exception(
             )
         )
 
-        if _CATEGORY_PRIORITY[cat] < _CATEGORY_PRIORITY[best_category]:
+        candidate_key = _candidate_sort_key(cat, http_status, mcp_code)
+        if candidate_key < best_key:
             best_category = cat
             best_http_status = http_status
             best_mcp_code = mcp_code
+            best_key = candidate_key
 
         if depth < MAX_CAUSE_DEPTH:
             for child in _iter_child_exceptions(current):

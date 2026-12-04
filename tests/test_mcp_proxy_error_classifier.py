@@ -216,3 +216,55 @@ def test_process_execution_classifies_without_secret_leakage() -> None:
     assert stage == "initialize"
     assert "HTTPStatusError:upstream_auth:http=401" in causes
     assert "proc-secret" not in causes
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected_status", "expected_category"),
+    [
+        ([403, 401], 401, ProxyErrorCategory.UPSTREAM_AUTH),
+        ([401, 403], 401, ProxyErrorCategory.UPSTREAM_AUTH),
+        ([503, 502], 502, ProxyErrorCategory.UPSTREAM_SERVER_ERROR),
+        ([502, 503], 502, ProxyErrorCategory.UPSTREAM_SERVER_ERROR),
+        ([429, 404], 404, ProxyErrorCategory.UPSTREAM_HTTP_ERROR),
+        ([404, 429], 404, ProxyErrorCategory.UPSTREAM_HTTP_ERROR),
+    ],
+)
+def test_same_category_http_status_tie_breaking_is_deterministic(
+    statuses: list[int],
+    expected_status: int,
+    expected_category: ProxyErrorCategory,
+) -> None:
+    req = httpx.Request("POST", "https://upstream.invalid/mcp")
+    excs = [
+        httpx.HTTPStatusError(
+            f"status {code}",
+            request=req,
+            response=httpx.Response(code, request=req),
+        )
+        for code in statuses
+    ]
+    group = BaseExceptionGroup("upstream", excs)
+    classification = classify_proxy_exception(group, operation="list_tools", stage="call")
+    assert classification.category == expected_category
+    assert classification.http_status == expected_status
+
+
+def test_unresolved_variable_beats_upstream_auth_regardless_of_order() -> None:
+    from pypost.core.mcp_proxy_headers import McpUnresolvedVariableError
+
+    req = httpx.Request("POST", "https://upstream.invalid/mcp")
+    auth_err = httpx.HTTPStatusError(
+        "401",
+        request=req,
+        response=httpx.Response(401, request=req),
+    )
+    var_err = McpUnresolvedVariableError(["API_KEY"])
+
+    for pair in ([auth_err, var_err], [var_err, auth_err]):
+        classification = classify_proxy_exception(
+            BaseExceptionGroup("mixed", pair),
+            operation="list_tools",
+            stage="initialize",
+        )
+        assert classification.category == ProxyErrorCategory.UNRESOLVED_VARIABLE
+        assert classification.http_status is None

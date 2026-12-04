@@ -289,6 +289,7 @@ class MCPProxyServerImpl:
             duration_ms,
             tool_name=tool_name,
             mcp_arg_count=mcp_arg_count,
+            http_status=classification.http_status,
             detail=detail,
         )
 
@@ -301,6 +302,7 @@ class MCPProxyServerImpl:
         tool_name: str | None,
         mcp_arg_count: int | None,
         result: Any = None,
+        http_status: int | None = None,
         detail: str | None = None,
     ) -> None:
         if self._activity_log is None:
@@ -327,6 +329,7 @@ class MCPProxyServerImpl:
                 tool_name=tool_name,
                 tool_count=tool_count,
                 mcp_arg_count=mcp_arg_count,
+                http_status=http_status,
                 detail=McpActivityEntry._sanitize_detail(detail),
                 duration_ms=duration_ms,
             )

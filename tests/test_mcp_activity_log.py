@@ -122,6 +122,31 @@ class TestMcpServerImplActivity(unittest.TestCase):
         self.assertNotIn("supersecret", entry.detail)
         self.assertIn("token=***", entry.detail)
 
+    def test_entry_to_dict_and_from_dict_round_trip_and_sanitize(self):
+        from pypost.core.mcp_worker_ipc import decode_activity_entry, encode_activity_entry
+
+        entry = McpActivityEntry.new_call_tool(
+            "proxy_tool",
+            outcome="error",
+            mcp_arg_count=2,
+            http_status=401,
+            detail="Authorization: Bearer sk-secret-123",
+            duration_ms=12.5,
+        )
+        payload = encode_activity_entry(entry)
+        self.assertEqual(payload["http_status"], 401)
+        self.assertNotIn("sk-secret-123", payload["detail"])
+
+        rebuilt = decode_activity_entry(payload)
+        self.assertEqual(rebuilt.id, entry.id)
+        self.assertEqual(rebuilt.operation, "call_tool")
+        self.assertEqual(rebuilt.outcome, "error")
+        self.assertEqual(rebuilt.tool_name, "proxy_tool")
+        self.assertEqual(rebuilt.mcp_arg_count, 2)
+        self.assertEqual(rebuilt.http_status, 401)
+        self.assertEqual(rebuilt.duration_ms, 12.5)
+        self.assertNotIn("sk-secret-123", rebuilt.detail or "")
+
 
 if __name__ == "__main__":
     unittest.main()

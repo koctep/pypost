@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from pypost.core.mcp_activity_log import McpActivityEntry
+
 MSG_V = 1
 SUPPORTED_MSG_VERSIONS = frozenset({MSG_V})
 
@@ -70,6 +72,7 @@ MsgType = Literal[
     "WORKER_ERROR",
     "EXITED",
     "VERSION_MISMATCH",
+    "ACTIVITY_RECORDED",
 ]
 
 
@@ -118,3 +121,13 @@ def decode_tools(payload: list[dict[str, Any]]) -> list[Any]:
         else:
             tools.append(RequestData.model_validate(data))
     return tools
+
+
+def encode_activity_entry(entry: McpActivityEntry) -> dict[str, Any]:
+    """Serialize an McpActivityEntry to a JSON-safe IPC payload dict."""
+    return entry.to_dict()
+
+
+def decode_activity_entry(payload: dict[str, Any]) -> McpActivityEntry:
+    """Rebuild an McpActivityEntry from an ACTIVITY_RECORDED IPC payload."""
+    return McpActivityEntry.from_dict(payload)

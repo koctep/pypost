@@ -12,8 +12,10 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
+from pypost.core.mcp_activity_log import McpActivityEntry
 from pypost.core.mcp_worker_ipc import (
     McpProtocolVersionError,
+    decode_activity_entry,
     encode_tools,
     make_message,
     validate_message_version,
@@ -106,6 +108,7 @@ class McpProcessSupervisor:
         on_unexpected_exit: Callable[[str, int | None], None] | None = None,
         on_worker_restarting: Callable[[str, int, float, int | None], None] | None = None,
         on_worker_restarted: Callable[[str, int], None] | None = None,
+        on_activity: Callable[[str, McpActivityEntry], None] | None = None,
         restart_policy: McpWorkerRestartPolicy | None = None,
         resource_limits: McpResourceLimitsPolicy | None = None,
         heartbeat_policy: McpHeartbeatPolicy | None = None,
@@ -118,6 +121,7 @@ class McpProcessSupervisor:
         self._on_unexpected_exit = on_unexpected_exit
         self._on_worker_restarting = on_worker_restarting
         self._on_worker_restarted = on_worker_restarted
+        self._on_activity = on_activity
         self._restart_policy = (
             restart_policy.model_copy()
             if restart_policy is not None
@@ -642,6 +646,32 @@ class McpProcessSupervisor:
                     record.started_event.set()
             return
         msg_type = message.get("type")
+        if msg_type == "ACTIVITY_RECORDED":
+            with self._lock:
+                has_worker = instance_id in self._workers
+                on_activity = self._on_activity
+            if not has_worker or on_activity is None:
+                return
+            raw_entry = message.get("entry")
+            if not isinstance(raw_entry, dict):
+                return
+            try:
+                entry = decode_activity_entry(raw_entry)
+            except Exception as exc:
+                logger.warning(
+                    "mcp_worker_activity_decode_failed instance_id=%s error=%s",
+                    instance_id,
+                    type(exc).__name__,
+                )
+                return
+            try:
+                on_activity(instance_id, entry)
+            except Exception:
+                logger.exception(
+                    "mcp_worker_activity_callback_failed instance_id=%s",
+                    instance_id,
+                )
+            return
         with self._lock:
             record = self._workers.get(instance_id)
             if record is None:

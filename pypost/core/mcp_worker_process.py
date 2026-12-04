@@ -11,15 +11,18 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Literal, cast
 
 import uvicorn
 
+from pypost.core.mcp_activity_log import McpActivityLog
 from pypost.core.mcp_proxy_server_impl import MCPProxyServerImpl
 from pypost.core.mcp_server_impl import MCPServerImpl
 from pypost.core.mcp_worker_ipc import (
     McpProtocolVersionError,
     decode_tools,
+    encode_activity_entry,
     make_message,
     message_type,
     validate_message_version,
@@ -69,7 +72,7 @@ def _run_uvicorn(
     host: str,
     port: int,
     stop_flag: dict[str, Any],
-    conn: Any,
+    send_ipc: Callable[[dict[str, Any]], None],
 ) -> None:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -96,29 +99,23 @@ def _run_uvicorn(
             try:
                 await original_startup(sockets=sockets)
             except Exception as exc:
-                try:
-                    conn.send(
-                        make_message(
-                            "START_FAILED",
-                            message=format_bind_error(exc, host, port, "MCP server")
-                            if isinstance(exc, OSError)
-                            else f"MCP worker failed: {exc}",
-                        )
-                    )
-                except (BrokenPipeError, OSError, EOFError):
-                    pass
-                raise
-            try:
-                conn.send(
+                send_ipc(
                     make_message(
-                        "STARTED",
-                        pid=os.getpid(),
-                        host=host,
-                        port=port,
+                        "START_FAILED",
+                        message=format_bind_error(exc, host, port, "MCP server")
+                        if isinstance(exc, OSError)
+                        else f"MCP worker failed: {exc}",
                     )
                 )
-            except (BrokenPipeError, OSError, EOFError):
-                pass
+                raise
+            send_ipc(
+                make_message(
+                    "STARTED",
+                    pid=os.getpid(),
+                    host=host,
+                    port=port,
+                )
+            )
 
         setattr(server_instance, "startup", startup_with_notify)
 
@@ -126,33 +123,24 @@ def _run_uvicorn(
         stop_flag["server"] = server_instance
         loop.run_until_complete(server_instance.serve())
         if not getattr(server_instance, "started", False):
-            try:
-                conn.send(
-                    make_message(
-                        "START_FAILED",
-                        message=f"MCP server on {host}:{port} failed to start",
-                    )
-                )
-            except (BrokenPipeError, OSError, EOFError):
-                pass
-    except OSError as exc:
-        try:
-            conn.send(
+            send_ipc(
                 make_message(
                     "START_FAILED",
-                    message=format_bind_error(exc, host, port, "MCP server"),
+                    message=f"MCP server on {host}:{port} failed to start",
                 )
             )
-        except (BrokenPipeError, OSError, EOFError):
-            pass
+    except OSError as exc:
+        send_ipc(
+            make_message(
+                "START_FAILED",
+                message=format_bind_error(exc, host, port, "MCP server"),
+            )
+        )
     except Exception as exc:
         logger.exception("mcp_worker_start_failed")
-        try:
-            conn.send(
-                make_message("START_FAILED", message=f"MCP worker failed: {exc}")
-            )
-        except (BrokenPipeError, OSError, EOFError):
-            pass
+        send_ipc(
+            make_message("START_FAILED", message=f"MCP worker failed: {exc}")
+        )
     finally:
         drain_pending_tasks(loop)
         loop.close()
@@ -166,6 +154,14 @@ def worker_main(conn: Any) -> None:
     hang_mode = False
     stop_flag: dict[str, Any] = {"stop": False, "server": None}
     serve_thread = None
+    send_lock = threading.Lock()
+
+    def _send_ipc(payload: dict[str, Any]) -> None:
+        with send_lock:
+            try:
+                conn.send(payload)
+            except (BrokenPipeError, OSError, EOFError):
+                pass
 
     try:
         while True:
@@ -194,26 +190,20 @@ def worker_main(conn: Any) -> None:
                     exc,
                 )
                 if store is None:
-                    try:
-                        conn.send(
-                            make_message(
-                                "START_FAILED",
-                                message=f"Incompatible IPC protocol version: {exc}",
-                            )
+                    _send_ipc(
+                        make_message(
+                            "START_FAILED",
+                            message=f"Incompatible IPC protocol version: {exc}",
                         )
-                    except (BrokenPipeError, OSError, EOFError):
-                        pass
+                    )
                     break
                 else:
-                    try:
-                        conn.send(
-                            make_message(
-                                "WORKER_ERROR",
-                                message=f"Incompatible IPC protocol version: {exc}",
-                            )
+                    _send_ipc(
+                        make_message(
+                            "WORKER_ERROR",
+                            message=f"Incompatible IPC protocol version: {exc}",
                         )
-                    except (BrokenPipeError, OSError, EOFError):
-                        pass
+                    )
                     continue
 
             msg_type = message_type(message)
@@ -246,6 +236,14 @@ def worker_main(conn: Any) -> None:
                         "timeout": float(message.get("timeout", 30.0)),
                     }
                 worker_template_service = TemplateService()
+                worker_activity_log = McpActivityLog(
+                    on_append=lambda entry: _send_ipc(
+                        make_message(
+                            "ACTIVITY_RECORDED",
+                            entry=encode_activity_entry(entry),
+                        )
+                    )
+                )
                 logger.debug(
                     "mcp_worker_template_service_initialized server_type=%s",
                     "proxy" if implementation is MCPProxyServerImpl else "local",
@@ -258,6 +256,7 @@ def worker_main(conn: Any) -> None:
                         store.overridable_keys
                     ),
                     template_service=worker_template_service,
+                    activity_log=worker_activity_log,
                     **proxy_settings,
                 )
                 if isinstance(impl, MCPServerImpl):
@@ -265,7 +264,7 @@ def worker_main(conn: Any) -> None:
 
                 serve_thread = threading.Thread(
                     target=_run_uvicorn,
-                    args=(impl, host, port, stop_flag, conn),
+                    args=(impl, host, port, stop_flag, _send_ipc),
                     daemon=True,
                 )
                 serve_thread.start()
@@ -277,24 +276,19 @@ def worker_main(conn: Any) -> None:
                     tools = decode_tools(list(message.get("tools") or []))
                     if isinstance(impl, MCPServerImpl):
                         impl.register_tools(tools)
-                    conn.send(make_message("ACK", correlating="UPDATE_TOOLS"))
-                except (BrokenPipeError, OSError, EOFError):
-                    pass
+                    _send_ipc(make_message("ACK", correlating="UPDATE_TOOLS"))
                 except Exception as exc:
                     err_name = type(exc).__name__
                     logger.error(
                         "mcp_worker_update_tools_failed error=%s",
                         err_name,
                     )
-                    try:
-                        conn.send(
-                            make_message(
-                                "WORKER_ERROR",
-                                message=f"update_tools failed: {err_name}",
-                            )
+                    _send_ipc(
+                        make_message(
+                            "WORKER_ERROR",
+                            message=f"update_tools failed: {err_name}",
                         )
-                    except (BrokenPipeError, OSError, EOFError):
-                        pass
+                    )
 
             elif msg_type == "UPDATE_VARIABLES":
                 if store is None:
@@ -309,21 +303,15 @@ def worker_main(conn: Any) -> None:
                     len(store.variables),
                     len(store.hidden_keys),
                 )
-                try:
-                    conn.send(make_message("ACK", correlating="UPDATE_VARIABLES"))
-                except (BrokenPipeError, OSError, EOFError):
-                    pass
+                _send_ipc(make_message("ACK", correlating="UPDATE_VARIABLES"))
 
             elif msg_type == "HEARTBEAT":
-                try:
-                    conn.send(
-                        make_message(
-                            "HEARTBEAT_PONG",
-                            nonce=message.get("nonce"),
-                        )
+                _send_ipc(
+                    make_message(
+                        "HEARTBEAT_PONG",
+                        nonce=message.get("nonce"),
                     )
-                except (BrokenPipeError, OSError, EOFError):
-                    pass
+                )
 
             elif msg_type == "STOP":
                 if hang_mode:
@@ -334,10 +322,7 @@ def worker_main(conn: Any) -> None:
                     server.should_exit = True
                 if serve_thread is not None:
                     serve_thread.join(timeout=1.5)
-                try:
-                    conn.send(make_message("EXITED"))
-                except (BrokenPipeError, OSError, EOFError):
-                    pass
+                _send_ipc(make_message("EXITED"))
                 break
 
             elif msg_type == "DEBUG_ABORT":
@@ -361,7 +346,7 @@ def worker_main(conn: Any) -> None:
     except Exception:
         logger.exception("mcp_worker_fatal")
         try:
-            conn.send(make_message("WORKER_ERROR", message="fatal worker error"))
+            _send_ipc(make_message("WORKER_ERROR", message="fatal worker error"))
         except Exception:
             pass
         raise

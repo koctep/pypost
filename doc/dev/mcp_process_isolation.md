@@ -316,8 +316,11 @@ and retry the operation rather than replacing registry state around a live child
 - Process table: `instance_id` → process handle, duplex Pipe, dedicated IPC reader
   thread, state (`starting` / `running` / `failed` / `stopped`).
 - One demux reader per worker owns `poll`+`recv` (no shared Pipe drain races) and traces
-  worker acknowledgments (`mcp_worker_ipc_ack`) and sanitized worker errors
-  (`mcp_worker_ipc_error`).
+  worker acknowledgments (`mcp_worker_ipc_ack`), sanitized worker errors
+  (`mcp_worker_ipc_error`), and `ACTIVITY_RECORDED` events (decoded via
+  `decode_activity_entry()` and dispatched to the optional
+  `on_activity: Callable[[str, McpActivityEntry], None] | None` callback outside
+  `self._lock`; PYPOST-1565).
 - Monitor loop watches `process.is_alive()` / `exitcode`. When auto-restart is enabled and the
   worker was `running`, it schedules exponential backoff and respawns up to `max_retries`. If
   retries are exhausted, auto-restart is disabled, or exit occurred during initial startup
@@ -330,8 +333,11 @@ Headless spawn entrypoint. Must not import PySide6. On `START`, instantiates a w
 `TemplateService()` (logging `mcp_worker_template_service_initialized server_type=%s` at `DEBUG`
 level) and selects `MCPProxyServerImpl` when `server_type == "proxy"` (supplying `upstream_url`,
 `upstream_transport`, copied `headers`, `timeout`, `template_service=worker_template_service`,
-and `_SnapshotStore` variable/key suppliers) or `MCPServerImpl` otherwise (registering decoded
-local tools only for local servers; PYPOST-1464, PYPOST-1563). On `UPDATE_VARIABLES`, updates
+`activity_log=worker_activity_log`, and `_SnapshotStore` variable/key suppliers) or
+`MCPServerImpl` otherwise (registering decoded local tools only for local servers;
+PYPOST-1464, PYPOST-1563, PYPOST-1565). The worker-local `McpActivityLog` forwards each
+appended `McpActivityEntry` as an `ACTIVITY_RECORDED` IPC envelope via `_send_ipc()`
+serialized under `send_lock`. On `UPDATE_VARIABLES`, updates
 `_SnapshotStore` in place and logs `mcp_worker_variables_updated variable_count=%d hidden_count=%d`
 at `DEBUG` level (counts only; never key names, values, or `os.environ` contents). On
 `UPDATE_TOOLS`, decodes incoming tools via `decode_tools`, calls `impl.register_tools(tools)` on
@@ -357,6 +363,7 @@ Envelopes are dicts with `"v": 1` and `"type": <MsgType>` (`mcp_worker_ipc.make_
 | Host → Child | `DEBUG_ABORT` / `DEBUG_HANG` | gated by `PYPOST_MCP_ALLOW_DEBUG_IPC` |
 | Child → Host | `STARTED` | `pid`, `host`, `port` |
 | Child → Host | `START_FAILED` | `message` |
+| Child → Host | `ACTIVITY_RECORDED` | `entry` (encoded via `encode_activity_entry`) |
 | Child → Host | `HEARTBEAT_PONG` | `nonce` |
 | Child → Host | `ACK` | e.g. `correlating="UPDATE_TOOLS"` or `"UPDATE_VARIABLES"` |
 | Child → Host | `EXITED` | after cooperative STOP |
@@ -384,6 +391,43 @@ variables (`{{ VAR }}`), indirect aliases, `env(...)` OS lookups, and nested exp
 (`{{ base64(env('...')) }}`) with fail-closed `McpUnresolvedVariableError` behavior
 (PYPOST-1563). `START`, `UPDATE_TOOLS`, and `UPDATE_VARIABLES` payloads, `upstream_url`,
 header values, request URLs/descriptions, and variable snapshots are never logged.
+
+### Activity log parity (PYPOST-1565)
+
+In process execution mode, proxy and local workers record `McpActivityEntry` items (including
+`http_status`, `duration_ms`, and sanitized `detail`) and forward them to the host registry so
+the UI activity viewer (`McpActivityDialog`) behaves identically to thread mode:
+
+1. **Sanitized JSON-safe serialization (`pypost/core/mcp_activity_log.py`)**:
+   - `McpActivityEntry.to_dict()` serializes `id`, ISO-8601 `timestamp`, `operation`, `outcome`,
+     `tool_name`, `tool_count`, `mcp_arg_count`, `http_status`, sanitized `detail` (via
+     `_sanitize_detail()`), and `duration_ms`.
+   - `McpActivityEntry.from_dict()` reconstructs a frozen `McpActivityEntry`, normalizing
+     timestamps to UTC, validating numeric fields (rejecting `bool`), and re-sanitizing
+     `detail`.
+2. **Qt-free IPC helpers (`pypost/core/mcp_worker_ipc.py`)**:
+   - `encode_activity_entry(entry)` and `decode_activity_entry(payload)` wrap `to_dict()` /
+     `from_dict()` for `"ACTIVITY_RECORDED"` envelopes without importing Qt.
+3. **Thread-safe worker emission (`pypost/core/mcp_worker_process.py`)**:
+   - `worker_main` creates a worker-local `McpActivityLog(on_append=...)` and passes it as
+     `activity_log` to `MCPProxyServerImpl` and `MCPServerImpl`.
+   - `on_append` calls `_send_ipc(make_message("ACTIVITY_RECORDED", entry=encode_activity_entry(entry)))`,
+     which acquires `send_lock` before writing to the worker pipe so concurrent asyncio/uvicorn
+     activity emissions never interleave with `ACK`, `HEARTBEAT_PONG`, or `EXITED` frames.
+4. **Supervisor dispatch (`pypost/core/mcp_process_supervisor.py`)**:
+   - `McpProcessSupervisor` accepts `on_activity: Callable[[str, McpActivityEntry], None] | None = None`.
+   - When `_handle_worker_message` receives `"ACTIVITY_RECORDED"`, it verifies the worker record
+     exists, decodes `entry` via `decode_activity_entry()` (logging
+     `mcp_worker_activity_decode_failed` at `WARNING` on malformed payloads), and invokes
+     `on_activity(instance_id, entry)` outside `self._lock` (logging
+     `mcp_worker_activity_callback_failed` on callback exceptions).
+5. **Host registry & UI controller (`pypost/core/mcp_server_registry.py`, `pypost/ui/mcp_server_controller.py`)**:
+   - `MCPServerRegistry` wires `on_activity=self._on_worker_activity` on its
+     `McpProcessSupervisor`, appending decoded entries into a per-instance `McpActivityLog`
+     under `self._activity_lock`.
+   - `MCPServerRegistry.activity_entries(instance_id)` returns `list[McpActivityEntry]`
+     uniformly across both `"process"` and `"thread"` execution modes, and
+     `McpServerSettingsController.mcp_server_activity(instance_id)` delegates directly to it.
 
 ### IPC protocol versioning and mismatch rejection (PYPOST-1467)
 

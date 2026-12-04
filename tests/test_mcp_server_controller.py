@@ -95,10 +95,8 @@ def test_mcp_server_activity_returns_entries_when_manager_found():
     settings = AppSettings()
     config_manager = FakeConfigManager()
     registry = MagicMock(spec=MCPServerRegistry)
-    manager = MagicMock()
     entry = McpActivityEntry.new_list_tools(tool_count=3)
-    manager.activity_log.get_entries.return_value = [entry]
-    registry.manager_for.return_value = manager
+    registry.activity_entries.return_value = [entry]
 
     controller = McpServerSettingsController(
         settings_provider=lambda: settings,
@@ -113,14 +111,14 @@ def test_mcp_server_activity_returns_entries_when_manager_found():
 
     entries = controller.mcp_server_activity("srv-1")
     assert entries == [entry]
-    registry.manager_for.assert_called_once_with("srv-1")
+    registry.activity_entries.assert_called_once_with("srv-1")
 
 
 def test_mcp_server_activity_handles_keyerror_with_debug_log(caplog):
     settings = AppSettings()
     config_manager = FakeConfigManager()
     registry = MagicMock(spec=MCPServerRegistry)
-    registry.manager_for.side_effect = KeyError("silent-srv")
+    registry.activity_entries.return_value = []
 
     controller = McpServerSettingsController(
         settings_provider=lambda: settings,
