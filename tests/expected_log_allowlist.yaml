@@ -2,7 +2,9 @@
 # CI verifier fails on unlisted ERROR lines or count > baseline + margin.
 # PYPOST-1346: +18 for intentional dot-path rejection ERROR tests (http_client 4,
 # GitHub 6, GitLab 8).
-baseline_error_count: 165
+# PYPOST-1564: +30 for intentional proxy failure classification ERROR tests
+# (test_pypost_1564_failing_repro 26, test_mcp_proxy_error_classifier 4).
+baseline_error_count: 195
 error_margin: 5
 
 rules:
@@ -56,11 +58,7 @@ rules:
 
   # pypost.core.mcp_proxy_server_impl
   - logger: pypost.core.mcp_proxy_server_impl
-    message_prefix: mcp_proxy_list_tools_connect_error
-  - logger: pypost.core.mcp_proxy_server_impl
-    message_prefix: mcp_proxy_list_tools_timeout
-  - logger: pypost.core.mcp_proxy_server_impl
-    message_prefix: mcp_proxy_call_tool_connect_error
+    message_prefix: mcp_proxy_
 
   # pypost.core.qt.mcp_server
   - logger: pypost.core.qt.mcp_server

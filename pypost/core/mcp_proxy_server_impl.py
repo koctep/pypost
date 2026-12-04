@@ -24,6 +24,13 @@ from starlette.routing import Mount
 
 from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_legacy_sse import build_legacy_sse_app
+from pypost.core.mcp_proxy_error_classifier import (
+    LifecycleStage,
+    ProxyFailureClassification,
+    classify_proxy_exception,
+    format_proxy_causes,
+    is_cancellation_exception,
+)
 from pypost.core.mcp_proxy_headers import (
     McpUnresolvedVariableError,
     collect_proxy_env_secrets,
@@ -170,55 +177,31 @@ class MCPProxyServerImpl:
             operation,
         )
 
+        stage: LifecycleStage = "initialize"
         try:
             resolved_headers = self._resolve_headers()
             async with self._connect_upstream(resolved_headers) as session:
+                stage = "call"
                 result = await callback(session)
-        except McpUnresolvedVariableError:
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)) or is_cancellation_exception(exc):
+                raise
             duration_ms = (time.perf_counter() - started) * 1000.0
+            classification = classify_proxy_exception(
+                exc, operation=operation, stage=stage
+            )
+            log_suffix, detail, mapped_exc = self._map_proxy_failure(exc)
             self._record_proxy_failure(
                 operation,
-                "error",
-                "Proxy variable could not be resolved",
+                log_suffix,
+                detail,
                 duration_ms,
                 tool_name=tool_name,
                 mcp_arg_count=mcp_arg_count,
+                classification=classification,
             )
-            raise
-        except (httpx.TimeoutException, TimeoutError) as exc:
-            duration_ms = (time.perf_counter() - started) * 1000.0
-            self._record_proxy_failure(
-                operation,
-                "timeout",
-                "Upstream request timed out",
-                duration_ms,
-                tool_name=tool_name,
-                mcp_arg_count=mcp_arg_count,
-            )
-            raise TimeoutError(f"Upstream MCP server timed out: {exc}") from exc
-        except (httpx.ConnectError, httpx.NetworkError) as exc:
-            duration_ms = (time.perf_counter() - started) * 1000.0
-            self._record_proxy_failure(
-                operation,
-                "connect_error",
-                "Upstream connection failed",
-                duration_ms,
-                tool_name=tool_name,
-                mcp_arg_count=mcp_arg_count,
-            )
-            raise httpx.ConnectError(
-                f"Connection failed to upstream MCP server: {exc}"
-            ) from exc
-        except Exception:
-            duration_ms = (time.perf_counter() - started) * 1000.0
-            self._record_proxy_failure(
-                operation,
-                "error",
-                "Upstream operation failed",
-                duration_ms,
-                tool_name=tool_name,
-                mcp_arg_count=mcp_arg_count,
-            )
+            if mapped_exc is not None:
+                raise mapped_exc from exc
             raise
 
         duration_ms = (time.perf_counter() - started) * 1000.0
@@ -249,6 +232,26 @@ class MCPProxyServerImpl:
         )
         return result
 
+    @staticmethod
+    def _map_proxy_failure(
+        exc: BaseException,
+    ) -> tuple[str, str, Exception | None]:
+        if isinstance(exc, McpUnresolvedVariableError):
+            return ("error", "Proxy variable could not be resolved", None)
+        if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            return (
+                "timeout",
+                "Upstream request timed out",
+                TimeoutError(f"Upstream MCP server timed out: {exc}"),
+            )
+        if isinstance(exc, (httpx.ConnectError, httpx.NetworkError)):
+            return (
+                "connect_error",
+                "Upstream connection failed",
+                httpx.ConnectError(f"Connection failed to upstream MCP server: {exc}"),
+            )
+        return ("error", "Upstream operation failed", None)
+
     def _record_proxy_failure(
         self,
         operation: str,
@@ -258,6 +261,7 @@ class MCPProxyServerImpl:
         *,
         tool_name: str | None,
         mcp_arg_count: int | None,
+        classification: ProxyFailureClassification,
     ) -> None:
         self._metrics.track_mcp_response_sent("POST", "error")
         if operation == "call_tool":
@@ -265,12 +269,19 @@ class MCPProxyServerImpl:
                 "POST", "error", duration_ms / 1000.0
             )
         logger.error(
-            "mcp_proxy_%s_%s proxy=%s%s duration_ms=%.2f",
+            "mcp_proxy_%s_%s proxy=%s%s duration_ms=%.2f category=%s stage=%s "
+            "error_type=%s http_status=%s mcp_code=%s causes=%s",
             operation,
             log_suffix,
             self.name,
             f" tool={tool_name}" if tool_name is not None else "",
             duration_ms,
+            classification.category.value,
+            classification.stage,
+            classification.exception_type,
+            classification.http_status,
+            classification.mcp_code,
+            format_proxy_causes(classification.causes),
         )
         self._record_proxy_activity(
             operation,
