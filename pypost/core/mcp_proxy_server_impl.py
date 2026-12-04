@@ -26,6 +26,7 @@ from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_legacy_sse import build_legacy_sse_app
 from pypost.core.mcp_proxy_headers import (
     McpUnresolvedVariableError,
+    collect_proxy_env_secrets,
     resolve_proxy_headers,
     sanitize_proxy_headers,
 )
@@ -114,10 +115,15 @@ class MCPProxyServerImpl:
     @contextlib.asynccontextmanager
     async def _connect_upstream(self, headers: dict[str, str] | None = None):
         headers_dict = dict(headers or {})
+        env_vars = self._variable_supplier()
+        extra_secrets = collect_proxy_env_secrets(
+            self.headers, env_vars, template_service=self._template_service
+        )
         sanitized_headers = sanitize_proxy_headers(
             headers_dict,
-            env_vars=self._variable_supplier(),
+            env_vars=env_vars,
             hidden_keys=self._hidden_keys_supplier(),
+            extra_secrets=extra_secrets,
         )
         logger.debug(
             "mcp_proxy_connecting_upstream proxy=%s transport=%s "

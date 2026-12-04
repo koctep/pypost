@@ -87,12 +87,14 @@ Encapsulates the Starlette web application and protocol forwarding logic:
 ### 2. Header Resolution & Sanitization Engine (`pypost/core/mcp_proxy_headers.py`)
 Provides deterministic header resolution and defense-in-depth secret masking:
 - `resolve_proxy_headers(headers, env_vars, template_service)`:
-  - Scans header values for `{{ VAR }}` template placeholders using `tokenize_template_expressions`.
-  - Verifies that every referenced variable exists in `env_vars`. If any variable is missing, raises `McpUnresolvedVariableError(variable_name, header_name)`.
-  - Renders values using `TemplateService.render_string` (or regex fallback), supporting filters and expressions.
-- `sanitize_proxy_headers(headers, env_vars, hidden_keys)`:
+  - Lexes and allow-list validates `{{ ... }}` expressions using `lex_template_expressions` and `FunctionExpressionResolver` (rejecting unclosed `{{` tokens, unknown functions, invalid arity, and disallowed arguments).
+  - Verifies that every referenced PyPost variable exists in `env_vars`, recursively validates indirect `env_vars` templates (with cycle detection and `MAX_VARIABLE_RESOLUTION_DEPTH` bounds), and verifies that every direct or indirect `env(...)` OS environment variable is set and non-empty. If any variable or expression is missing, empty, cyclic, or malformed, raises `McpUnresolvedVariableError(variable_name, header_name)`.
+  - Renders values using `TemplateService.render_string(..., render_path="mcp_proxy")` without mutating `headers` or `env_vars`.
+- `collect_proxy_env_secrets(headers, env_vars, template_service)`:
+  - Inspects templated proxy headers and collects non-empty OS environment secret values referenced directly or indirectly via `env(...)` without mutating `headers` or `env_vars`.
+- `sanitize_proxy_headers(headers, env_vars, hidden_keys, extra_secrets)`:
   - Replaces sensitive header values (`Authorization`, `X-API-Key`, `Cookie`, `Proxy-Authorization`, `X-Auth-Token`) with masked tokens (e.g. `Bearer ***` or `***`).
-  - Redacts occurrences of environment variables listed in `hidden_keys` using `sanitize_text`.
+  - Redacts occurrences of environment variables listed in `hidden_keys` and any `extra_secrets` (such as OS secrets collected by `collect_proxy_env_secrets`) using `sanitize_text` and longest-first replacement, ensuring non-standard header names never leak OS secrets.
 
 ### 3. `MCPServerManager` (`pypost/core/qt/mcp_server.py`)
 Extends background worker lifecycle management to proxy servers:
@@ -135,17 +137,28 @@ Inbound clients connecting to PyPost can use either Streamable HTTP (`/mcp`) or 
 ## Dynamic Header Resolution
 
 ### Template Syntax
-Custom headers configured on a proxy server can contain template expressions resolved dynamically per request:
+Custom headers configured on a proxy server can contain allow-listed template expressions resolved dynamically per request:
 ```
 Authorization: Bearer {{ API_KEY }}
+Authorization: Bearer {{ env('VVT_TOKEN') }}
+Authorization: Bearer {{ env("VVT_TOKEN") }}
+Authorization: Bearer {{  env( 'VVT_TOKEN' )  }}
+X-Encoded-Token: {{ base64(env('VVT_TOKEN')) }}
+X-Indirect-Key: {{ env(TOKEN_VAR_NAME) }}
 X-Custom-Tenant: {{ TENANT_ID }}
-X-Trace-Id: {{ req_id | default('none') }}
 ```
+- **Process environment variables (`env()`)**: Supports single-quoted literals (`env('VAR')`), double-quoted literals (`env("VAR")`), surrounding whitespace (`env( 'VAR' )`), nested allow-listed calls (`base64(env('VAR'))`, `md5(env('VAR'))`), and PyPost environment variable key references (`env(PYPOST_VAR)`).
+- **Allow-list restriction**: Non-empty quoted string literals are permitted *only* as the single argument to `env(...)`. Empty literals (`env('')`, `env("  ")`), zero/multi-argument calls (`env()`, `env('A', 'B')`), and quoted literals passed to other functions (`urlencode('x')`, `md5('x')`) are rejected.
+- **Indirect references**: A proxy header referencing a PyPost Environment variable (`Authorization: Bearer {{ VVT_AUTH }}`) whose value in `env_vars` contains `{{ env('VVT_TOKEN') }}` resolves the OS environment variable at request time without persisting the secret into PyPost configuration or environments.
 
-### Fail-Fast Variable Semantics
-Header evaluation executes *before* initiating any upstream network connection.
-- If any template placeholder references an environment variable not present in the active environment snapshot, `resolve_proxy_headers` raises `McpUnresolvedVariableError`.
-- `MCPProxyServerImpl` catches this exception, logs a warning with the missing variable name, records an error entry in `McpActivityLog`, and returns an informative MCP error response:
+### Fail-Closed Variable Semantics
+Header evaluation executes *before* initiating any upstream network connection (`_resolve_headers()` runs before `_connect_upstream()`).
+- `resolve_proxy_headers` raises `McpUnresolvedVariableError` and aborts dispatch if any header contains:
+  - A plain PyPost placeholder (`{{ MISSING }}`) whose root key is not in `env_vars`.
+  - A direct or indirect `env(...)` reference whose target OS environment variable is unset or empty (`""`).
+  - An unclosed template delimiter (`{{ env('VVT_TOKEN')`), empty/missing argument (`{{ env() }}`, `{{ env('') }}`), unknown function (`{{ unknown_fn('x') }}`), or otherwise malformed/disallowed expression.
+  - A cyclic or over-depth indirect PyPost Environment reference.
+- `MCPProxyServerImpl` catches `McpUnresolvedVariableError`, logs a warning (`mcp_proxy_unresolved_variable`) with only the proxy, variable, and header names (never secret values), records a sanitized error entry in `McpActivityLog`, and returns an informative MCP error response:
   ```json
   {
     "error": {
@@ -154,7 +167,7 @@ Header evaluation executes *before* initiating any upstream network connection.
     }
   }
   ```
-- **Security guarantee**: Outgoing HTTP requests are never sent upstream with unresolved template tags like `Bearer {{ API_KEY }}`.
+- **Security guarantee**: Outgoing HTTP requests are never sent upstream with empty credentials (e.g. `Bearer `) or unresolved template tags like `Bearer {{ API_KEY }}` or `Bearer {{ env('VVT_TOKEN') }}`.
 
 ---
 
@@ -165,9 +178,11 @@ To prevent credential leakage across application boundaries:
    - `McpActivityEntry.headers` records only sanitized header representations via `sanitize_proxy_headers`.
    - `Authorization: Bearer my-secret-token` is stored as `Authorization: Bearer ***`.
    - Any sensitive header key listed in `_SENSITIVE_HEADER_NAMES` has its value replaced with `***`.
-   - Environment values configured with `hidden=True` are scrubbed from log details.
+   - Environment values configured with `hidden=True` are scrubbed from log details via `sanitize_text`.
+   - OS environment secrets referenced via `env(...)` are collected by `collect_proxy_env_secrets(self.headers, env_vars, template_service=...)` and passed as `extra_secrets` to `sanitize_proxy_headers`, ensuring even non-standard header names (e.g. `X-Custom-Token: {{ env('VVT_TOKEN') }}`) have their resolved secret values redacted to `***` without persisting secrets in `env_vars` or `self.headers`.
 2. **Structured Application Logs (`logging`)**:
-   - Upstream connection diagnostics log only the list of header keys (`header_keys=['Authorization', 'X-Tenant']`), never raw values.
+   - Upstream connection diagnostics log only the list of header keys (`header_keys=['Authorization', 'X-Tenant']`), never raw header values or resolved OS secrets.
+   - `resolve_proxy_headers` logs only counts (`mcp_proxy_headers_resolved header_count=... templated_count=...`).
 3. **UI Display (`McpActivityDialog`, `McpServersDialog`)**:
    - Table views and detail inspectors display masked values.
 
@@ -219,17 +234,21 @@ In the **MCP Servers** settings dialog (`McpServersDialog`), the editor dynamica
 ### Common Issues and Solutions
 
 1. **"Missing environment variable: 'TOKEN' in header 'Authorization'"**:
-   - *Cause*: The proxy server configuration has an associated environment that does not define `TOKEN`, or no environment is selected.
-   - *Fix*: Select the appropriate environment in the server configuration editor or add the missing variable to the active environment in the Environments dialog.
+   - *Cause*: Either the proxy server's active PyPost environment does not define `TOKEN` (or no environment is selected), or the header uses `env('TOKEN')` / `env(PYPOST_VAR)` and the OS environment variable `TOKEN` is unset or empty (`""`) in the PyPost process environment.
+   - *Fix*: For PyPost variables, select the appropriate environment in the server configuration editor or add the missing variable in the Environments dialog. For `env(...)` expressions, export a non-empty value for the referenced OS environment variable before launching PyPost (or verify the variable name/quotes in the header template).
 
-2. **"Failed to connect to upstream MCP server (http://localhost:9000/mcp): Connection refused"**:
+2. **"Unclosed template expression in header '...'" or "Invalid template expression in header '...'"**:
+   - *Cause*: A header contains an unclosed `{{` delimiter, empty `env()` / `env('')`, or a disallowed/unknown function call.
+   - *Fix*: Close all `{{ ... }}` expressions and use only allow-listed functions (e.g., `{{ env('VVT_TOKEN') }}`, `{{ base64(env('VVT_TOKEN')) }}`).
+
+3. **"Failed to connect to upstream MCP server (http://localhost:9000/mcp): Connection refused"**:
    - *Cause*: The remote MCP server is not running or unreachable on the specified host/port.
    - *Fix*: Verify the upstream server is running and accessible from the machine running PyPost.
 
-3. **Port collision on local bind**:
+4. **Port collision on local bind**:
    - *Cause*: Another process or MCP server instance is already listening on the configured local port.
    - *Fix*: Change the local port in the MCP Servers dialog to an unused port number (e.g. 8001).
 
-4. **Upstream MCP server returned 401 Unauthorized**:
+5. **Upstream MCP server returned 401 Unauthorized**:
    - *Cause*: The resolved headers do not contain valid credentials accepted by the upstream server.
    - *Fix*: Check the resolved variable value in the environment editor and verify header format (e.g. ensure `Bearer ` prefix is included if required by the upstream server).
