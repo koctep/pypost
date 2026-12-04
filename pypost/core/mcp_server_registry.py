@@ -14,6 +14,7 @@ from uuid import uuid4
 from PySide6.QtCore import QObject, Signal
 
 from pypost.core.builtin_collections import BuiltinCollectionView
+from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_process_supervisor import McpProcessSupervisor
 from pypost.core.mcp_server_runner import (
     ProcessServerRunner,
@@ -137,6 +138,8 @@ class MCPServerRegistry(QObject):
         self._runners: dict[str, ThreadServerRunner | ProcessServerRunner] = {}
         self._process_cleanup: dict[str, list[ProcessServerRunner]] = {}
         self._statuses: dict[str, McpServerStatus] = {}
+        self._process_activity_logs: dict[str, McpActivityLog] = {}
+        self._activity_lock = threading.Lock()
         self._pending_reconfigurations: dict[str, _PendingReconfiguration] = {}
         self._reconfiguration_lock = threading.RLock()
         self._process_supervisor: McpProcessSupervisor | None = None
@@ -149,6 +152,7 @@ class MCPServerRegistry(QObject):
                 on_unexpected_exit=self._on_worker_unexpected_exit,
                 on_worker_restarting=self._on_worker_restarting,
                 on_worker_restarted=self._on_worker_restarted,
+                on_activity=self._on_worker_activity,
                 restart_policy=self._restart_policy,
                 resource_limits=self._resource_limits,
                 heartbeat_policy=self._heartbeat_policy,
@@ -1008,6 +1012,27 @@ class MCPServerRegistry(QObject):
     def manager_for(self, instance_id: str) -> MCPServerManager:
         return self._managers[instance_id]
 
+    def _on_worker_activity(self, instance_id: str, entry: McpActivityEntry) -> None:
+        with self._activity_lock:
+            log = self._process_activity_logs.get(instance_id)
+            if log is None:
+                log = McpActivityLog()
+                self._process_activity_logs[instance_id] = log
+        log.append(entry)
+
+    def activity_entries(self, instance_id: str) -> list[McpActivityEntry]:
+        """Return recorded activity entries for *instance_id* across execution modes."""
+        if self._execution_mode == "process":
+            with self._activity_lock:
+                log = self._process_activity_logs.get(instance_id)
+            if log is None:
+                return []
+            return log.get_entries()
+        manager = self._managers.get(instance_id)
+        if manager is None:
+            return []
+        return manager.activity_log.get_entries()
+
     def runner_for(
         self, instance_id: str
     ) -> ThreadServerRunner | ProcessServerRunner:
@@ -1487,6 +1512,7 @@ class MCPServerRegistry(QObject):
                 on_unexpected_exit=self._on_worker_unexpected_exit,
                 on_worker_restarting=self._on_worker_restarting,
                 on_worker_restarted=self._on_worker_restarted,
+                on_activity=self._on_worker_activity,
                 restart_policy=self._restart_policy,
                 resource_limits=self._resource_limits,
                 heartbeat_policy=self._heartbeat_policy,

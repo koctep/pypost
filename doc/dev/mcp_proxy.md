@@ -123,10 +123,11 @@ When `AppSettings.mcp_execution_mode == "process"`, proxy servers run inside OS-
 - **Live variable updates**: `UPDATE_VARIABLES` updates `_SnapshotStore` in place and emits `mcp_worker_variables_updated variable_count=%d hidden_count=%d` at `DEBUG` level (integer counts only; never key names, values, or `os.environ` contents), without exposing another worker's state or logging raw upstream URLs, header values, or variable snapshots.
 - See [MCP Process vs Thread Execution Mode](mcp_process_isolation.md) for full IPC and lifecycle details.
 
-### 6. Upstream Proxy Error Classifier (`pypost/core/mcp_proxy_error_classifier.py`, PYPOST-1564)
+### 6. Upstream Proxy Error Classifier (`pypost/core/mcp_proxy_error_classifier.py`, PYPOST-1564, PYPOST-1565)
 Provides stateless, secret-free classification and bounded cause extraction for upstream proxy failures (with zero Qt or network dependencies, ensuring thread/process parity):
 - **`ProxyErrorCategory`**: Closed-set `str` enum classifying failures into `unresolved_variable`, `upstream_auth`, `upstream_server_error`, `upstream_http_error`, `timeout`, `tls_error`, `network_error`, `unsupported_capability`, `mcp_protocol`, and `unknown`.
-- **`classify_proxy_exception(exc, *, operation, stage)`**: Returns a frozen `ProxyFailureClassification` containing `category`, `operation`, `stage` (`"initialize"` or `"call"`), `exception_type`, optional `http_status`/`mcp_code`, bounded `causes` (`tuple[ProxyCauseSummary, ...]`), and `truncated`.
+- **`classify_proxy_exception(exc, *, operation, stage)`**: Returns a frozen `ProxyFailureClassification` containing `category`, `operation`, `stage` (`"initialize"` or `"call"`), `exception_type`, optional `http_status`/`mcp_code`, bounded `causes` (`tuple[ProxyCauseSummary, ...]`), and `truncated`. Uses `_candidate_sort_key()` for deterministic multi-status selection across `BaseExceptionGroup` trees.
+- **Activity propagation**: `MCPProxyServerImpl._record_proxy_failure()` forwards `classification.http_status` through `_record_proxy_activity()` into `McpActivityEntry.http_status`, which `McpActivityDialog` renders in the `Details` column.
 - **`format_proxy_causes(causes)`**: Formats `causes` into a compact single-line `causes=...` string for structured logging (`"none"` when empty).
 - **`is_cancellation_exception(exc)`**: Identifies direct `asyncio.CancelledError` instances and cancellation-only `BaseExceptionGroup`s so cancellation propagates without being logged or counted as an error.
 
@@ -274,6 +275,16 @@ Because AnyIO task groups inside `streamable_http_client` and `sse_client` often
 - `classify_proxy_exception` performs a breadth-first traversal across `BaseExceptionGroup.exceptions`, `__cause__`, and `__context__` (when `__suppress_context__` is `False`).
 - Traversal is guarded by a visited `id(exc)` set to prevent reference cycles and bounded by `MAX_CAUSE_DEPTH = 5` and `MAX_CAUSE_COUNT = 8`. Exceeding either bound stops further expansion and sets `ProxyFailureClassification.truncated = True`.
 - `format_proxy_causes` formats each `ProxyCauseSummary` as `<ExceptionType>:<category>[:http=<status>][:mcp=<code>]`, joined by commas (or `none` if no child causes exist).
+
+#### Upstream HTTP Status Propagation & Deterministic Multi-Status Selection (PYPOST-1565)
+
+- **Propagation path**: `classify_proxy_exception()` populates `ProxyFailureClassification.http_status` from `httpx.HTTPStatusError.response.status_code`. `MCPProxyServerImpl._record_proxy_failure()` forwards `http_status=classification.http_status` into `_record_proxy_activity()`, which constructs `McpActivityEntry(http_status=http_status, ...)` in `McpActivityLog`. `McpActivityDialog` (`_format_details()`) renders `status=<http_status>` in the `Details` column whenever `entry.http_status is not None`.
+- **Absent-status semantics**: When no upstream HTTP response was received—such as DNS or connection failures (`httpx.ConnectError`, `httpx.NetworkError`), timeouts, TLS errors, local header validation failures (`McpUnresolvedVariableError`), JSON-RPC `McpError` responses without an HTTP status, or normal/tool-result completions—`http_status=None` is preserved and `McpActivityDialog` omits `status=` from `Details`.
+- **Deterministic multi-status selection**: When an `ExceptionGroup` / `BaseExceptionGroup` or cause chain contains multiple failures, `classify_proxy_exception()` compares candidates using `_candidate_sort_key(category, http_status, mcp_code)`:
+  1. **Category priority**: Lowest `_CATEGORY_PRIORITY[category]` rank wins (e.g., `unresolved_variable` < `upstream_auth` < `upstream_server_error` < `upstream_http_error`).
+  2. **Explicit `http_status`**: Within the same category, a non-`None` `http_status` beats `None`.
+  3. **Lowest numeric status code**: Among multiple non-`None` `http_status` values in the same category, the lowest numeric code wins (e.g., `401` beats `403`, `500` beats `502`/`503`, `400` beats `404`/`429`), independent of child exception iteration order. The same non-`None` / lowest-code tie-breaker applies to `mcp_code`.
+- **Thread and process mode parity**: In process execution mode, worker-local `McpActivityLog` entries (including `http_status`) are forwarded over `ACTIVITY_RECORDED` IPC to `MCPServerRegistry.activity_entries()`, so `McpActivityDialog` displays identical HTTP status details in both execution modes (see [MCP Process vs Thread Execution Mode](mcp_process_isolation.md)).
 
 #### Cancellation Preservation
 

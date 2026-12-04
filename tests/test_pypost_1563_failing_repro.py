@@ -97,10 +97,10 @@ def _run_worker_start_and_capture(
         host: str,
         port: int,
         stop_flag: dict[str, Any],
-        conn: Any,
+        send_ipc: Any,
     ) -> None:
         captured["impl"] = impl
-        conn.send(
+        send_ipc(
             make_message("STARTED", pid=os.getpid(), host=host, port=port)
         )
 
@@ -457,9 +457,9 @@ def test_worker_debug_logs_are_secret_free(
         host: str,
         port: int,
         stop_flag: dict[str, Any],
-        conn: Any,
+        send_ipc: Any,
     ) -> None:
-        conn.send(make_message("STARTED", pid=os.getpid(), host=host, port=port))
+        send_ipc(make_message("STARTED", pid=os.getpid(), host=host, port=port))
 
     monkeypatch.setattr(mcp_worker_process, "_run_uvicorn", fake_run_uvicorn)
 

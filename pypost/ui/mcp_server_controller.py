@@ -254,14 +254,12 @@ class McpServerSettingsController:
 
     def mcp_server_activity(self, instance_id: str) -> list[McpActivityEntry]:
         """Return activity for only the requested instance, if it has started."""
-        try:
-            manager = self.registry.manager_for(instance_id)
-        except KeyError:
+        entries = self.registry.activity_entries(instance_id)
+        if not entries:
             # An empty activity list otherwise looks identical to "endpoint never
             # started", which is the first question asked about a silent endpoint.
             logger.debug("mcp_server_activity_unavailable instance_id=%s", instance_id)
-            return []
-        return manager.activity_log.get_entries()
+        return entries
 
     def upsert_mcp_server(self, configuration: McpServerConfiguration) -> None:
         """Save one endpoint configuration without disturbing other endpoints."""

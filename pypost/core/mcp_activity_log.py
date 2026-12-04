@@ -5,9 +5,10 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from pypost.core.sensitive_text_sanitizer import sanitize_text
 
@@ -40,6 +41,73 @@ class McpActivityEntry:
         if detail is None:
             return None
         return sanitize_text(detail)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this activity entry to a JSON-safe, sanitized dictionary."""
+        return {
+            "id": self.id,
+            "timestamp": self.timestamp.isoformat(),
+            "operation": self.operation,
+            "outcome": self.outcome,
+            "tool_name": self.tool_name,
+            "tool_count": self.tool_count,
+            "mcp_arg_count": self.mcp_arg_count,
+            "http_status": self.http_status,
+            "detail": self._sanitize_detail(self.detail),
+            "duration_ms": self.duration_ms,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> McpActivityEntry:
+        """Rebuild an activity entry from a serialized dictionary."""
+        raw_ts = data.get("timestamp")
+        if isinstance(raw_ts, datetime):
+            timestamp = raw_ts if raw_ts.tzinfo is not None else raw_ts.replace(tzinfo=timezone.utc)
+        elif isinstance(raw_ts, str):
+            parsed = datetime.fromisoformat(raw_ts)
+            timestamp = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = datetime.now(timezone.utc)
+
+        raw_tool_count = data.get("tool_count")
+        tool_count = (
+            int(raw_tool_count)
+            if raw_tool_count is not None and not isinstance(raw_tool_count, bool)
+            else None
+        )
+        raw_arg_count = data.get("mcp_arg_count")
+        mcp_arg_count = (
+            int(raw_arg_count)
+            if raw_arg_count is not None and not isinstance(raw_arg_count, bool)
+            else None
+        )
+        raw_http_status = data.get("http_status")
+        http_status = (
+            int(raw_http_status)
+            if raw_http_status is not None and not isinstance(raw_http_status, bool)
+            else None
+        )
+        raw_duration_ms = data.get("duration_ms")
+        duration_ms = (
+            float(raw_duration_ms)
+            if raw_duration_ms is not None and not isinstance(raw_duration_ms, bool)
+            else None
+        )
+        raw_detail = data.get("detail")
+        detail = cls._sanitize_detail(str(raw_detail) if raw_detail is not None else None)
+        raw_tool_name = data.get("tool_name")
+        return cls(
+            id=str(data.get("id") or uuid.uuid4()),
+            timestamp=timestamp,
+            operation=str(data.get("operation") or ""),
+            outcome=str(data.get("outcome") or "error"),
+            tool_name=str(raw_tool_name) if raw_tool_name is not None else None,
+            tool_count=tool_count,
+            mcp_arg_count=mcp_arg_count,
+            http_status=http_status,
+            detail=detail,
+            duration_ms=duration_ms,
+        )
 
     @staticmethod
     def new_list_tools(tool_count: int) -> McpActivityEntry:
