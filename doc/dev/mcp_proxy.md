@@ -112,11 +112,14 @@ Coordinates persistence and multi-instance orchestration:
 - In `refresh_environment(environment_id, env_vars, hidden_keys)`, propagates updated variables to running proxy instances using `update_proxy_environment` (thread mode) or `UPDATE_VARIABLES` IPC snapshots (process mode).
 - In `reconcile_references(collection_ids, environment_ids)`, preserves proxy configurations when collections are deleted.
 
-### 5. Process-Mode Proxy Workers (`pypost/core/mcp_server_runner.py`, `pypost/core/mcp_process_supervisor.py`, `pypost/core/mcp_worker_process.py`, PYPOST-1464)
-When `AppSettings.mcp_execution_mode == "process"`, proxy servers run inside OS-isolated child processes with full startup and forwarding parity:
+### 5. Process-Mode Proxy Workers (`pypost/core/mcp_server_runner.py`, `pypost/core/mcp_process_supervisor.py`, `pypost/core/mcp_worker_process.py`, PYPOST-1464, PYPOST-1563)
+When `AppSettings.mcp_execution_mode == "process"`, proxy servers run inside OS-isolated child processes with full startup, `TemplateService`, and forwarding parity:
 - `ProcessServerRunner.start(spec)` extracts `server_type`, `upstream_url`, `upstream_transport`, a copied `headers` mapping, and `timeout` from `spec.configuration` and forwards them to `McpProcessSupervisor.spawn_worker`.
 - `McpProcessSupervisor.spawn_worker` carries those fields in the `START` IPC message alongside the initial `variables`, `hidden_keys`, and `overridable_keys` snapshots.
-- `mcp_worker_process.worker_main` selects `MCPProxyServerImpl` when `server_type == "proxy"` and wires it to the child's `_SnapshotStore` variable/key suppliers. Header templates are resolved inside the child process per request, and `UPDATE_VARIABLES` IPC messages update `_SnapshotStore` live without exposing another worker's state or logging raw upstream URLs, header values, or variable snapshots.
+- `mcp_worker_process.worker_main` instantiates a worker-local `TemplateService()` on `START` (emitting `mcp_worker_template_service_initialized server_type=%s` at `DEBUG` level), selects `MCPProxyServerImpl` when `server_type == "proxy"` (or `MCPServerImpl` for `"local"`), and injects `template_service=worker_template_service` alongside the child's `_SnapshotStore` variable/key suppliers.
+- **Process/thread header parity**: Header templates are resolved per request inside the child process using its worker-local `TemplateService`, `_SnapshotStore`, and child `os.environ`, providing identical behavior to thread mode for static headers, plain PyPost variables (`{{ VAR }}`), indirect aliases, `env(...)` OS lookups, and nested expressions (`{{ base64(env('...')) }}`) with fail-closed `McpUnresolvedVariableError` handling.
+- **IPC secret hygiene**: `TemplateService` (non-picklable Jinja2 environment and `lru_cache` closures) and `os.environ` stay strictly inside the child process (`spawn` inherits OS env without serializing it over IPC). `START` and `UPDATE_VARIABLES` IPC messages carry only raw header templates and variable/key snapshots.
+- **Live variable updates**: `UPDATE_VARIABLES` updates `_SnapshotStore` in place and emits `mcp_worker_variables_updated variable_count=%d hidden_count=%d` at `DEBUG` level (integer counts only; never key names, values, or `os.environ` contents), without exposing another worker's state or logging raw upstream URLs, header values, or variable snapshots.
 - See [MCP Process vs Thread Execution Mode](mcp_process_isolation.md) for full IPC and lifecycle details.
 
 ---
@@ -183,6 +186,7 @@ To prevent credential leakage across application boundaries:
 2. **Structured Application Logs (`logging`)**:
    - Upstream connection diagnostics log only the list of header keys (`header_keys=['Authorization', 'X-Tenant']`), never raw header values or resolved OS secrets.
    - `resolve_proxy_headers` logs only counts (`mcp_proxy_headers_resolved header_count=... templated_count=...`).
+   - Process-mode workers emit `mcp_worker_template_service_initialized server_type=%s` on `START` and `mcp_worker_variables_updated variable_count=%d hidden_count=%d` on `UPDATE_VARIABLES` at `DEBUG` level without logging variable names, values, headers, or `os.environ` contents.
 3. **UI Display (`McpActivityDialog`, `McpServersDialog`)**:
    - Table views and detail inspectors display masked values.
 
