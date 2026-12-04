@@ -144,6 +144,10 @@ readiness gate.
 *   **Transactional edits**: it connects to `MCPServerRegistry.reconfiguration_finished`
     and persists a running-row edit **only** when the replacement endpoint bound
     (`committed=true`).
+*   **Pre-persistence port validation (PYPOST-1560)**: candidate `AppSettings` payloads are
+    validated in memory via `pypost/ui/mcp_port_validation.py` before
+    `LibraryMcpSaveTransaction.commit()` or `MCPServerRegistry.reconfigure()`. See
+    [MCP Server Port Uniqueness Validation](mcp_port_validation.md).
 *   **Protocol surface**: it satisfies the `McpServerController` protocol consumed by the
     controls presenter — `mcp_server_configurations`, `mcp_server_count`, `mcp_server_status`,
     `mcp_server_activity`, `upsert_mcp_server`, `remove_mcp_server`, `start_mcp_server`,

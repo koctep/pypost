@@ -41,6 +41,12 @@ from pypost.ui.dialogs.mcp_activity_dialog import McpActivityDialog
 from pypost.ui.dialogs.mcp_tools_overview_dialog import McpToolsOverviewDialog
 from pypost.ui.mcp_builtin_collection_copy import BuiltinCollectionCopy
 from pypost.ui.mcp_library_source_picker import LibraryMcpSourcePicker
+from pypost.ui.mcp_port_validation import (
+    MAX_MCP_PORT,
+    MIN_MCP_PORT,
+    format_server_label,
+    suggest_available_port,
+)
 from pypost.ui.widget_ids import (
     MCP_SERVER_CONFIGURE_VARIABLES_BUTTON,
     set_widget_id,
@@ -265,6 +271,7 @@ class McpServersDialog(QDialog):
             default_environment=legacy_environment,
             default_host=self._legacy_host,
             default_port=self._legacy_port,
+            existing_configurations=list(self._configurations()),
             library_service=self._library_service,
             builtin_view=self._builtin_view,
             create_environment=self._create_environment,
@@ -306,6 +313,7 @@ class McpServersDialog(QDialog):
             default_environment=None,
             default_host=self._legacy_host,
             default_port=self._legacy_port,
+            existing_configurations=list(self._configurations()),
             library_service=self._library_service,
             builtin_view=self._builtin_view,
             create_environment=self._create_environment,
@@ -446,6 +454,7 @@ class _McpServerEditor(QDialog):
         default_environment: Environment | None,
         default_host: str,
         default_port: int,
+        existing_configurations: Iterable[McpServerConfiguration] | None = None,
         library_selections: list[dict[str, object]] | None = None,
         library_service=None,
         library_worker_factory=None,
@@ -464,12 +473,27 @@ class _McpServerEditor(QDialog):
         self._get_environments = get_environments or (lambda: environments)
         self._copy_pending = False
         self._copy_closed = False
+        self._existing_configurations: list[McpServerConfiguration] = list(
+            existing_configurations or ()
+        )
+        self._last_port_error: str | None = None
         self._layout = QFormLayout(self)
         self._name = QLineEdit(configuration.name or "" if configuration else "")
         self._host = QLineEdit(configuration.host if configuration else default_host)
         self._port = QSpinBox()
-        self._port.setRange(1024, 65535)
-        self._port.setValue(configuration.port if configuration else default_port)
+        self._port.setRange(MIN_MCP_PORT, MAX_MCP_PORT)
+        initial_port = (
+            configuration.port
+            if configuration is not None
+            else suggest_available_port(default_port, self._existing_configurations)
+        )
+        if configuration is None and initial_port != default_port:
+            logger.debug(
+                "mcp_server_editor_port_suggested preferred=%d suggested=%d",
+                default_port,
+                initial_port,
+            )
+        self._port.setValue(initial_port)
 
         self._server_type = QComboBox()
         self._server_type.addItem("Local Collection", "local")
@@ -642,6 +666,7 @@ class _McpServerEditor(QDialog):
         self._library.currentIndexChanged.connect(self._on_library_changed)
         self._library_collection.currentIndexChanged.connect(self._on_library_collection_changed)
         self._library_profile.currentIndexChanged.connect(self._on_library_profile_changed)
+        self._port.valueChanged.connect(self._on_port_changed)
         self._on_server_type_changed()
         self._last_collection_source = str(self._collection_source.currentData() or "workspace")
         self._initializing = False
@@ -1308,10 +1333,45 @@ class _McpServerEditor(QDialog):
         if index >= 0:
             combo.setCurrentIndex(index)
 
+    def _conflicting_server_for_port(self, port: int) -> McpServerConfiguration | None:
+        for existing in self._existing_configurations:
+            if existing.id != self._id and existing.port == port:
+                return existing
+        return None
+
+    def _port_conflict_message(self, port: int) -> str | None:
+        conflict = self._conflicting_server_for_port(port)
+        if conflict is None:
+            return None
+        return (
+            f"MCP server port {port} is already used by "
+            f"{format_server_label(conflict)}. Choose a unique port."
+        )
+
+    def _on_port_changed(self, port: int) -> None:
+        port_error = self._port_conflict_message(port)
+        if port_error is not None:
+            if not self._error.text() or self._error.text() == self._last_port_error:
+                self._error.setText(port_error)
+                self._last_port_error = port_error
+        elif self._last_port_error and self._error.text() == self._last_port_error:
+            self._error.clear()
+            self._last_port_error = None
+
     def _accept_if_complete(self) -> None:
         if not self._host.text().strip():
             self._error.setText("Host is required.")
             logger.debug("MCP server editor rejected save: host is required")
+            return
+
+        port_error = self._port_conflict_message(self._port.value())
+        if port_error is not None:
+            self._error.setText(port_error)
+            self._last_port_error = port_error
+            logger.debug(
+                "MCP server editor rejected save: duplicate port %d",
+                self._port.value(),
+            )
             return
 
         is_proxy = self._server_type.currentData() == "proxy"
