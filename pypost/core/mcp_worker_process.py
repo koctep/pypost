@@ -28,6 +28,7 @@ from pypost.core.server_bind import (
     drain_pending_tasks,
     format_bind_error,
 )
+from pypost.core.template_service import TemplateService
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,11 @@ def worker_main(conn: Any) -> None:
                         "headers": dict(message.get("headers") or {}),
                         "timeout": float(message.get("timeout", 30.0)),
                     }
+                worker_template_service = TemplateService()
+                logger.debug(
+                    "mcp_worker_template_service_initialized server_type=%s",
+                    "proxy" if implementation is MCPProxyServerImpl else "local",
+                )
                 impl = implementation(
                     name=str(message.get("name") or "pypost-mcp-worker"),
                     variable_supplier=lambda: dict(store.variables),
@@ -251,6 +257,7 @@ def worker_main(conn: Any) -> None:
                     overridable_keys_supplier=lambda: set(
                         store.overridable_keys
                     ),
+                    template_service=worker_template_service,
                     **proxy_settings,
                 )
                 if isinstance(impl, MCPServerImpl):
@@ -296,6 +303,11 @@ def worker_main(conn: Any) -> None:
                     dict(message.get("variables") or {}),
                     set(message.get("hidden_keys") or []),
                     set(message.get("overridable_keys") or []),
+                )
+                logger.debug(
+                    "mcp_worker_variables_updated variable_count=%d hidden_count=%d",
+                    len(store.variables),
+                    len(store.hidden_keys),
                 )
                 try:
                     conn.send(make_message("ACK", correlating="UPDATE_VARIABLES"))

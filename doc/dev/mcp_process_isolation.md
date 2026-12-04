@@ -326,18 +326,20 @@ and retry the operation rather than replacing registry state around a live child
 
 ### `mcp_worker_process.worker_main`
 
-Headless spawn entrypoint. Must not import PySide6. On `START`, selects
-`MCPProxyServerImpl` when `server_type == "proxy"` (supplying `upstream_url`,
-`upstream_transport`, copied `headers`, `timeout`, and `_SnapshotStore`
-variable/key suppliers) or `MCPServerImpl` otherwise (registering decoded local
-tools only for local servers; PYPOST-1464). On `UPDATE_TOOLS`, decodes incoming
-tools via `decode_tools`, calls `impl.register_tools(tools)` on `MCPServerImpl`
-(atomically replacing `tools_map`), and responds with `ACK(correlating="UPDATE_TOOLS")`
-or `WORKER_ERROR` (logging exception class name only via `mcp_worker_update_tools_failed`;
-PYPOST-1465). Runs uvicorn on a private asyncio loop
-via `_run_uvicorn(impl: MCPServerImpl | MCPProxyServerImpl, ...)`. Disables uvicorn
-signal handlers so the **supervisor** owns SIGTERM/SIGKILL; the child reacts to IPC
-`STOP` primarily.
+Headless spawn entrypoint. Must not import PySide6. On `START`, instantiates a worker-local
+`TemplateService()` (logging `mcp_worker_template_service_initialized server_type=%s` at `DEBUG`
+level) and selects `MCPProxyServerImpl` when `server_type == "proxy"` (supplying `upstream_url`,
+`upstream_transport`, copied `headers`, `timeout`, `template_service=worker_template_service`,
+and `_SnapshotStore` variable/key suppliers) or `MCPServerImpl` otherwise (registering decoded
+local tools only for local servers; PYPOST-1464, PYPOST-1563). On `UPDATE_VARIABLES`, updates
+`_SnapshotStore` in place and logs `mcp_worker_variables_updated variable_count=%d hidden_count=%d`
+at `DEBUG` level (counts only; never key names, values, or `os.environ` contents). On
+`UPDATE_TOOLS`, decodes incoming tools via `decode_tools`, calls `impl.register_tools(tools)` on
+`MCPServerImpl` (atomically replacing `tools_map`), and responds with
+`ACK(correlating="UPDATE_TOOLS")` or `WORKER_ERROR` (logging exception class name only via
+`mcp_worker_update_tools_failed`; PYPOST-1465). Runs uvicorn on a private asyncio loop via
+`_run_uvicorn(impl: MCPServerImpl | MCPProxyServerImpl, ...)`. Disables uvicorn signal handlers
+so the **supervisor** owns SIGTERM/SIGKILL; the child reacts to IPC `STOP` primarily.
 
 ---
 
@@ -371,12 +373,17 @@ Tools are JSON-safe via `encode_tools` / `decode_tools` (`__mcp_tool_kind__`:
 | Thread | Live closures; updates tools in place; restarts on tool signature change |
 | Process | Zero-downtime atomic tool and variable updates via IPC messages |
 
-Never pickle host closures, runtime HTTP clients, or Qt objects into the child.
-For proxy servers (`server_type="proxy"`), header templates are forwarded as primitive
-configuration and resolved inside the owning child process against its own
-`_SnapshotStore`; `START`, `UPDATE_TOOLS`, and `UPDATE_VARIABLES` payloads,
-`upstream_url`, header values, request URLs/descriptions, and variable snapshots
-are never logged.
+Never pickle host closures, runtime HTTP clients, `TemplateService` instances, or Qt objects
+into the child. `TemplateService` (which holds non-picklable Jinja2 environments and `lru_cache`
+closures) and `os.environ` remain strictly inside the child process (`spawn` inherits the OS
+environment without serializing it over IPC). For proxy servers (`server_type="proxy"`), header
+templates are forwarded as primitive configuration and resolved per request inside the owning
+child process against its own `_SnapshotStore`, `os.environ`, and worker-local
+`TemplateService`—providing full process/thread parity for static headers, plain PyPost
+variables (`{{ VAR }}`), indirect aliases, `env(...)` OS lookups, and nested expressions
+(`{{ base64(env('...')) }}`) with fail-closed `McpUnresolvedVariableError` behavior
+(PYPOST-1563). `START`, `UPDATE_TOOLS`, and `UPDATE_VARIABLES` payloads, `upstream_url`,
+header values, request URLs/descriptions, and variable snapshots are never logged.
 
 ### IPC protocol versioning and mismatch rejection (PYPOST-1467)
 
@@ -943,6 +950,7 @@ worker ownership must first be reclaimed through stop/stop_all.
 make test PYTEST_ARGS="tests/test_mcp_process_isolation_repro.py -v"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_reconfigure_repro.py -q"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_proxy_repro.py -q"
+make test WORKERS=1 PYTEST_ARGS="tests/test_pypost_1563_failing_repro.py -q"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_tool_refresh_repro.py -q"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_autorestart_repro.py -q"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_resource_limits_repro.py -q"
@@ -961,6 +969,12 @@ Streamable HTTP and SSE upstream forwarding in isolated worker processes, `START
 proxy field propagation (`server_type`, `upstream_url`, `upstream_transport`, `headers`,
 `timeout`), child-side header template resolution, live proxy reconfiguration, and
 secret-safe structured logging.
+Worker `TemplateService` parity coverage (`tests/test_pypost_1563_failing_repro.py`, PYPOST-1563)
+verifies worker-local `TemplateService` instantiation and injection into `MCPProxyServerImpl`
+and `MCPServerImpl`, process/thread parity for static, plain, indirect/nested, and `env(...)`
+headers, live `UPDATE_VARIABLES` updates, fail-closed missing-variable responses, IPC secret
+hygiene (`os.environ` and `TemplateService` absent from IPC payloads), and secret-free
+`mcp_worker_template_service_initialized` / `mcp_worker_variables_updated` debug logs.
 Tool refresh parity coverage (`tests/test_mcp_process_tool_refresh_repro.py`, PYPOST-1465)
 verifies live add/modify/remove tool refresh over `UPDATE_TOOLS` without PID/port change,
 collection-scoped variable and secret refresh with active environment override preservation,
