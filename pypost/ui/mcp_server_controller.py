@@ -27,6 +27,11 @@ from pypost.core.template_service import TemplateService
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
+from pypost.ui.mcp_port_validation import (
+    infer_changed_server_id,
+    validate_app_settings_payload,
+    validate_candidate_app_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +309,18 @@ class LibraryMcpSaveTransaction:
 
     def commit(self) -> SaveResult:
         started_at = time.perf_counter()
+        if isinstance(self.candidate, AppSettings):
+            try:
+                validate_candidate_app_settings(
+                    self.candidate,
+                    target_id=infer_changed_server_id(self.previous, self.candidate),
+                )
+            except ValueError:
+                self._metrics.track_mcp_library_save(
+                    "validation_error", time.perf_counter() - started_at
+                )
+                logger.warning("mcp_library_save_failed outcome=validation_error")
+                raise
         result = self.store.commit(
             self.candidate,
             self.overlay,
@@ -472,12 +489,10 @@ class McpServerSettingsController:
             }
         )
         previous_settings = deepcopy(self._settings)
+        candidate, updated_rows = self._build_validated_candidate(
+            previous_settings, configuration
+        )
         previous_registry = self.registry.snapshot()
-        current = {
-            item.id: item.model_copy(deep=True) for item in self._settings.mcp_servers
-        }
-        current[configuration.id] = configuration.model_copy(deep=True)
-        candidate = previous_settings.model_copy(update={"mcp_servers": list(current.values())})
         store = self._checked_store(overlay_manager=overlay_manager)
         transaction = LibraryMcpSaveTransaction(
             store=store, previous=previous_settings, candidate=candidate,
@@ -502,7 +517,7 @@ class McpServerSettingsController:
                 raise RuntimeError(rollback.safe_message) from error
             self.registry.restore_snapshot(previous_registry)
             raise
-        self._settings.mcp_servers = list(current.values())
+        self._settings.mcp_servers = updated_rows
 
     @staticmethod
     def _overlay_candidate(handoff, current, library_id: str) -> dict[str, Any]:
@@ -606,39 +621,7 @@ class McpServerSettingsController:
                     library_id=PredefinedLibraryService.DEFAULT_LIBRARY_ID
                 ),
             )
-            try:
-                previous = self._mcp_server_configuration(configuration.id)
-            except KeyError:
-                previous = None
-            if previous is not None and self.registry.is_running(configuration.id):
-                self.registry.reconfigure(configuration.id, configuration)
-                return
-            reason = "update" if previous is not None else "create"
-            previous_settings = deepcopy(self._settings)
-            previous_registry = self.registry.snapshot()
-            configurations = {
-                existing.id: existing.model_copy(deep=True)
-                for existing in self._settings.mcp_servers
-            }
-            configurations[configuration.id] = configuration.model_copy(deep=True)
-            candidate = previous_settings.model_copy(
-                update={"mcp_servers": list(configurations.values())}
-            )
-            store = self._checked_store()
-            result = LibraryMcpSaveTransaction(
-                store=store, previous=previous_settings, candidate=candidate, overlay={}
-            ).commit()
-            if not result.committed:
-                raise ValueError(f"{result.category}: {result.safe_message}")
-            try:
-                self.registry.upsert(configuration)
-            except Exception:
-                store.restore(previous_settings)
-                self.registry.restore_snapshot(previous_registry)
-                raise
-            self._settings.mcp_servers = list(configurations.values())
-            if not isinstance(store, ConfigManagerSettingsStore):
-                self._save_mcp_server_configurations(reason)
+            self._upsert_persisted_configuration(configuration)
             return
 
         if configuration.library_id:
@@ -652,41 +635,7 @@ class McpServerSettingsController:
             ).resolve(selection, configuration.environment_id)
             self.save_library_server(configuration, selection, handoff)
             return
-        try:
-            previous = self._mcp_server_configuration(configuration.id)
-        except KeyError:
-            previous = None
-        if previous is not None and self.registry.is_running(configuration.id):
-            # A running row must use the registry's transactional replacement
-            # path; merely persisting it would leave the old endpoint live.
-            self.registry.reconfigure(configuration.id, configuration)
-            return
-        reason = "update" if previous is not None else "create"
-        previous_settings = deepcopy(self._settings)
-        previous_registry = self.registry.snapshot()
-        configurations = {
-            existing.id: existing.model_copy(deep=True)
-            for existing in self._settings.mcp_servers
-        }
-        configurations[configuration.id] = configuration.model_copy(deep=True)
-        candidate = previous_settings.model_copy(
-            update={"mcp_servers": list(configurations.values())}
-        )
-        store = self._checked_store()
-        result = LibraryMcpSaveTransaction(
-            store=store, previous=previous_settings, candidate=candidate, overlay={}
-        ).commit()
-        if not result.committed:
-            raise ValueError(f"{result.category}: {result.safe_message}")
-        try:
-            self.registry.upsert(configuration)
-        except Exception:
-            store.restore(previous_settings)
-            self.registry.restore_snapshot(previous_registry)
-            raise
-        self._settings.mcp_servers = list(configurations.values())
-        if not isinstance(store, ConfigManagerSettingsStore):
-            self._save_mcp_server_configurations(reason)
+        self._upsert_persisted_configuration(configuration)
 
     def remove_mcp_server(self, instance_id: str) -> None:
         """Stop and remove exactly one persisted endpoint."""
@@ -763,13 +712,67 @@ class McpServerSettingsController:
                 return configuration
         raise KeyError(f"Unknown MCP server instance: {instance_id}")
 
+    def _build_validated_candidate(
+        self,
+        previous_settings: AppSettings,
+        configuration: McpServerConfiguration,
+    ) -> tuple[AppSettings, list[McpServerConfiguration]]:
+        configurations = {
+            existing.id: existing.model_copy(deep=True)
+            for existing in previous_settings.mcp_servers
+        }
+        configurations[configuration.id] = configuration.model_copy(deep=True)
+        updated_rows = list(configurations.values())
+        payload = previous_settings.model_dump()
+        payload["mcp_servers"] = [row.model_dump() for row in updated_rows]
+        candidate = validate_app_settings_payload(
+            payload,
+            rows=updated_rows,
+            target_id=configuration.id,
+        )
+        return candidate, [row.model_copy(deep=True) for row in candidate.mcp_servers]
+
+    def _upsert_persisted_configuration(
+        self, configuration: McpServerConfiguration
+    ) -> None:
+        try:
+            previous = self._mcp_server_configuration(configuration.id)
+        except KeyError:
+            previous = None
+        previous_settings = deepcopy(self._settings)
+        candidate, updated_rows = self._build_validated_candidate(
+            previous_settings, configuration
+        )
+        if previous is not None and self.registry.is_running(configuration.id):
+            # A running row must use the registry's transactional replacement
+            # path; merely persisting it would leave the old endpoint live.
+            self.registry.reconfigure(configuration.id, configuration)
+            return
+        reason = "update" if previous is not None else "create"
+        previous_registry = self.registry.snapshot()
+        store = self._checked_store()
+        result = LibraryMcpSaveTransaction(
+            store=store, previous=previous_settings, candidate=candidate, overlay={}
+        ).commit()
+        if not result.committed:
+            raise ValueError(f"{result.category}: {result.safe_message}")
+        try:
+            self.registry.upsert(configuration)
+        except Exception:
+            store.restore(previous_settings)
+            self.registry.restore_snapshot(previous_registry)
+            raise
+        self._settings.mcp_servers = updated_rows
+        if not isinstance(store, ConfigManagerSettingsStore):
+            self._save_mcp_server_configurations(reason)
+
     def _replace_mcp_server_configuration(
         self, configuration: McpServerConfiguration, reason: str
     ) -> None:
-        self._settings.mcp_servers = [
-            configuration if existing.id == configuration.id else existing
-            for existing in self._settings.mcp_servers
-        ]
+        _candidate, updated_rows = self._build_validated_candidate(
+            self._settings, configuration
+        )
+        self._settings.mcp_servers = updated_rows
         self._save_mcp_server_configurations(reason)
 
     def _save_mcp_server_configurations(self, reason: str) -> None:
