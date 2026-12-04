@@ -267,7 +267,11 @@ class TestFunctionExpressionResolver(unittest.TestCase):
         cases = [
             ("standalone", "{{ env(API_KEY) }}"),
             ("dotted_path", "{{ env(mcp.request.env_var) }}"),
+            ("single_quoted_literal", "{{ env('API_KEY') }}"),
+            ("double_quoted_literal", '{{ env("API_KEY") }}'),
+            ("quoted_with_whitespace", "{{ env( 'API_KEY' ) }}"),
             ("nested_outer", "{{ md5(env(API_KEY)) }}"),
+            ("nested_outer_quoted", "{{ md5(env('API_KEY')) }}"),
             ("nested_inner", "{{ env(urlencode(var)) }}"),
             ("chain", "{{ base64(md5(env(API_KEY))) }}"),
         ]
@@ -279,8 +283,10 @@ class TestFunctionExpressionResolver(unittest.TestCase):
     def test_env_function_validation_invalid(self):
         cases = [
             ("multi_arg", "{{ env(a, b) }}", "invalid_arity", "env"),
+            ("multi_literal_arg", "{{ env('a', 'b') }}", "invalid_arity", "env"),
             ("empty_arg", "{{ env() }}", "invalid_argument", "env"),
-            ("literal_arg", "{{ env('API_KEY') }}", "invalid_argument", "env"),
+            ("empty_literal_arg", "{{ env('') }}", "invalid_argument", "env"),
+            ("whitespace_literal_arg", '{{ env("  ") }}', "invalid_argument", "env"),
             ("nested_multi_arg", "{{ md5(env(a, b)) }}", "invalid_argument", "md5"),
         ]
         for label, content, expected_code, expected_fn in cases:

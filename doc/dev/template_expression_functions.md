@@ -284,10 +284,14 @@ Use `env(...)` to safely retrieve operating system environment variables from
 `os.environ`. The expression is available across all template-rendering surfaces:
 URLs, header names and values, parameter names and values, and request bodies.
 
-The argument provides the environment variable key name, which may be a variable
-name, a safe dotted path (e.g. `mcp.request.env_var`), or the result of another
-nested function call. If the environment variable is not defined in `os.environ`,
-`env(...)` safely returns an empty string `""` without raising errors. Non-string
+The argument provides the environment variable key name, which may be a non-empty
+single- or double-quoted string literal (`'SECRET_TOKEN'` or `"SECRET_TOKEN"`,
+supported specifically for `env(...)`), a variable name, a safe dotted path
+(e.g. `mcp.request.env_var`), or the result of another nested function call.
+For general HTTP and hover templates, if the environment variable is not defined
+in `os.environ`, `env(...)` safely returns an empty string `""` without raising
+errors (for fail-closed MCP reverse-proxy header semantics, see
+[MCP Reverse Proxy](mcp_proxy.md#fail-closed-variable-semantics)). Non-string
 input objects are converted to strings before environment lookup.
 
 | Request field | Template and variables | OS Environment | Prepared value |

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import logging
 import re
 
@@ -23,6 +24,21 @@ from pypost.core.template_expression_types import (
 NESTED_FUNCTION_CALLS_ALLOWED: bool = True
 
 logger = logging.getLogger(__name__)
+
+_QUOTED_STRING_LITERAL_RE = re.compile(
+    r"'(?:[^'\\]|\\.)+'|\"(?:[^\"\\]|\\.)+\""
+)
+
+
+def _is_non_empty_quoted_literal(argument: str) -> bool:
+    """Return True if argument is a single non-empty, non-whitespace quoted string literal."""
+    if not _QUOTED_STRING_LITERAL_RE.fullmatch(argument):
+        return False
+    try:
+        value = ast.literal_eval(argument)
+    except (SyntaxError, ValueError):
+        return False
+    return isinstance(value, str) and bool(value.strip())
 
 
 class FunctionExpressionResolver:
@@ -291,6 +307,9 @@ class FunctionExpressionResolver:
             return ValidationResult.error("invalid_argument", function_name)
 
         if self._SAFE_PATH_RE.fullmatch(argument):
+            return None
+
+        if function_name == "env" and _is_non_empty_quoted_literal(argument):
             return None
 
         if not self._FUNCTION_SIGNATURE_RE.fullmatch(argument):
