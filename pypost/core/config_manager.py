@@ -72,7 +72,8 @@ class ConfigManager:
         except Exception as exc:
             raise StrictConfigError(self.config_path, "invalid_settings") from exc
 
-    def save_config(self, settings: AppSettings):
+    def save_config_strict(self, settings: AppSettings) -> None:
+        """Persist settings atomically and raise on any serialization or I/O failure."""
         temporary_path = self.config_path.with_name(
             f".{self.config_path.name}.{uuid.uuid4().hex}.tmp"
         )
@@ -87,13 +88,17 @@ class ConfigManager:
                 _fsync(handle.fileno())
             os.replace(temporary_path, self.config_path)
             _fsync_directory(self.config_dir)
-        except Exception as e:
-            logger.error("config_save_failed path=%s error=%s", self.config_path, e)
         finally:
             try:
                 temporary_path.unlink()
             except FileNotFoundError:
                 pass
+
+    def save_config(self, settings: AppSettings):
+        try:
+            self.save_config_strict(settings)
+        except Exception as e:
+            logger.error("config_save_failed path=%s error=%s", self.config_path, e)
 
 
 def _fsync(file_descriptor: int) -> None:

@@ -148,6 +148,10 @@ readiness gate.
     validated in memory via `pypost/ui/mcp_port_validation.py` before
     `LibraryMcpSaveTransaction.commit()` or `MCPServerRegistry.reconfigure()`. See
     [MCP Server Port Uniqueness Validation](mcp_port_validation.md).
+*   **Persistence failure diagnostics (PYPOST-1561)**: `LibraryMcpSaveTransaction` and
+    `ConfigManagerSettingsStore` (`pypost/ui/mcp_persistence_transaction.py`) classify
+    persistence and rollback failures by stage and category without logging secrets. See
+    [MCP Configuration Persistence Diagnostics](mcp_persistence_diagnostics.md).
 *   **Protocol surface**: it satisfies the `McpServerController` protocol consumed by the
     controls presenter — `mcp_server_configurations`, `mcp_server_count`, `mcp_server_status`,
     `mcp_server_activity`, `upsert_mcp_server`, `remove_mcp_server`, `start_mcp_server`,

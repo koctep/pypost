@@ -8,14 +8,7 @@ composes this controller and keeps only the startup readiness gate.
 from __future__ import annotations
 
 import logging
-import json
-import os
-import shutil
-import time
-import uuid
 from copy import deepcopy
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable
 
 from pypost.core.config_manager import ConfigManager
@@ -27,370 +20,32 @@ from pypost.core.template_service import TemplateService
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.mcp_port_validation import (
-    infer_changed_server_id,
-    validate_app_settings_payload,
-    validate_candidate_app_settings,
+from pypost.ui.mcp_persistence_transaction import (
+    CheckedSettingsStore,
+    ConfigManagerSettingsStore,
+    LibraryMcpSaveTransaction,
+    McpPersistenceError,
+    PersistenceDiagnostic,
+    RollbackResult,
+    SaveResult,
+    classify_persistence_exception,
+    raise_persistence_error_from_save_result,
 )
+from pypost.ui.mcp_port_validation import validate_app_settings_payload
 
 logger = logging.getLogger(__name__)
 
-
-@dataclass(frozen=True)
-class SaveResult:
-    committed: bool
-    category: str = ""
-    safe_message: str = ""
-
-
-@dataclass(frozen=True)
-class RollbackResult:
-    restored: bool
-    category: str = ""
-    safe_message: str = ""
-
-
-class CheckedSettingsStore:
-    """Small checked in-memory store used by library MCP saves and tests."""
-
-    def __init__(self, *, root: Path | str | None = None, fail_commit: bool = False):
-        self.root = Path(root) if root is not None else None
-        self.fail_commit = fail_commit
-        self._snapshot: dict = {}
-        self.overlay_write_count = 0
-        self.handles_overlay = False
-
-    def commit(
-        self, candidate_settings: dict, candidate_overlay: dict, expected_previous: dict,
-        expected_previous_overlay=None,
-    ) -> SaveResult:
-        if self.fail_commit:
-            self._snapshot = deepcopy(expected_previous)
-            return SaveResult(
-                False,
-                "persistence_failure",
-                "MCP library settings could not be saved",
-            )
-        self._snapshot = {
-            "server": deepcopy(candidate_settings),
-            "overlay": deepcopy(candidate_overlay),
-        }
-        self.overlay_write_count += 1
-        return SaveResult(True)
-
-    def read_snapshot(self) -> dict:
-        return deepcopy(self._snapshot)
-
-    def restore(self, snapshot: dict, _overlay_snapshot=None) -> RollbackResult:
-        self._snapshot = deepcopy(snapshot)
-        return RollbackResult(True)
-
-
-class ConfigManagerSettingsStore:
-    """Checked persistence adapter for the real on-disk settings provider."""
-
-    def __init__(self, config_manager: ConfigManager, overlay_manager=None):
-        self.config_manager = config_manager
-        self.overlay_manager = overlay_manager
-        self.handles_overlay = overlay_manager is not None
-        self._journal_path = self.config_manager.config_dir / ".mcp-library-save-journal.json"
-        self._recover_pending()
-
-    def commit(
-        self, candidate_settings, candidate_overlay, expected_previous,
-        expected_previous_overlay=None,
-    ):
-        journal = None
-        try:
-            journal = self._stage_journal(candidate_overlay)
-            settings_to_save = deepcopy(candidate_settings)
-            self.config_manager.save_config(settings_to_save)
-            persisted = self.config_manager.load_config_strict()
-            if persisted != settings_to_save:
-                self.restore(expected_previous, expected_previous_overlay)
-                return SaveResult(
-                    False, "persistence_failure", "MCP settings were not persisted"
-                )
-            if candidate_overlay:
-                if self.overlay_manager is None:
-                    self.restore(expected_previous, expected_previous_overlay)
-                    return SaveResult(
-                        False, "persistence_failure", "MCP library overlay store is unavailable"
-                    )
-                overlay = LocalLibraryOverlay.model_validate(candidate_overlay)
-                self.overlay_manager.save_overlay(overlay)
-                persisted_overlay = self.overlay_manager.get_overlay(overlay.library_id)
-                if persisted_overlay.model_dump(mode="json") != overlay.model_dump(mode="json"):
-                    raise OSError("overlay verification failed")
-            self._clear_journal(journal)
-        except Exception:
-            self._recover_pending()
-            return SaveResult(
-                False, "persistence_failure", "MCP settings or overlay could not be saved"
-            )
-        return SaveResult(True)
-
-    def restore(self, snapshot, overlay_snapshot=None) -> RollbackResult:
-        journal = None
-        try:
-            journal = self._stage_journal(
-                overlay_snapshot.model_dump(mode="json")
-                if isinstance(overlay_snapshot, LocalLibraryOverlay)
-                else overlay_snapshot
-            )
-            settings_to_save = deepcopy(snapshot)
-            self.config_manager.save_config(settings_to_save)
-            settings_restored = self.config_manager.load_config_strict() == settings_to_save
-            if not settings_restored:
-                raise OSError("settings rollback verification failed")
-            overlay_restored = self.overlay_manager is None or overlay_snapshot is None
-            if self.overlay_manager is not None and overlay_snapshot is not None:
-                previous_overlay = LocalLibraryOverlay.model_validate(overlay_snapshot)
-                self.overlay_manager.save_overlay(previous_overlay)
-                persisted_overlay = self.overlay_manager.get_overlay(previous_overlay.library_id)
-                overlay_restored = (
-                    persisted_overlay.model_dump(mode="json")
-                    == previous_overlay.model_dump(mode="json")
-                )
-                if not overlay_restored:
-                    raise OSError("overlay rollback verification failed")
-            self._clear_journal(journal)
-        except Exception:
-            self._recover_pending()
-            return RollbackResult(
-                False, "rollback_failure", "Previous MCP settings and overlay could not be restored"
-            )
-        return RollbackResult(True)
-
-    def _overlay_path(self, overlay: dict | None) -> Path | None:
-        if not overlay or self.overlay_manager is None:
-            return None
-        library_id = overlay.get("library_id")
-        if not library_id:
-            return None
-        path_method = getattr(self.overlay_manager, "_overlay_path", None)
-        if callable(path_method):
-            return Path(path_method(str(library_id)))
-        return Path(self.overlay_manager.base_dir) / str(library_id) / "overlay.json"
-
-    @staticmethod
-    def _read_bytes(path: Path) -> bytes | None:
-        try:
-            return path.read_bytes() if path.is_file() else None
-        except OSError:
-            return None
-
-    def _stage_journal(self, overlay: dict | None) -> dict:
-        backup_dir = self.config_manager.config_dir / f".mcp-library-save-{uuid.uuid4().hex}"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        settings_bytes = self._read_bytes(self.config_manager.config_path)
-        overlay_path = self._overlay_path(overlay)
-        overlay_bytes = self._read_bytes(overlay_path) if overlay_path else None
-        if settings_bytes is not None:
-            self._write_durable(backup_dir / "settings.bin", settings_bytes)
-            if os.name == "posix":
-                os.chmod(backup_dir / "settings.bin", 0o600)
-        if overlay_bytes is not None:
-            self._write_durable(backup_dir / "overlay.bin", overlay_bytes)
-            if os.name == "posix":
-                os.chmod(backup_dir / "overlay.bin", 0o600)
-        journal = {
-            "backup_dir": str(backup_dir),
-            "settings_exists": settings_bytes is not None,
-            "overlay_exists": overlay_bytes is not None,
-            "overlay_path": str(overlay_path) if overlay_path else None,
-        }
-        temporary = self._journal_path.with_suffix(".tmp")
-        self._write_durable(
-            temporary, json.dumps(journal, separators=(",", ":")).encode("utf-8")
-        )
-        if os.name == "posix":
-            os.chmod(backup_dir, 0o700)
-            os.chmod(temporary, 0o600)
-        os.replace(temporary, self._journal_path)
-        self._fsync_directory(self._journal_path.parent)
-        return journal
-
-    def _recover_pending(self) -> None:
-        if not self._journal_path.is_file():
-            return
-        try:
-            journal = json.loads(self._journal_path.read_text(encoding="utf-8"))
-            backup_dir = Path(journal["backup_dir"])
-            self._restore_file(
-                self.config_manager.config_path,
-                backup_dir / "settings.bin",
-                bool(journal.get("settings_exists")),
-            )
-            overlay_path = journal.get("overlay_path")
-            if overlay_path:
-                self._restore_file(
-                    Path(overlay_path), backup_dir / "overlay.bin",
-                    bool(journal.get("overlay_exists")),
-                )
-            self._clear_journal(journal)
-        except Exception:
-            # Leave the intent record for the next initialization; do not expose
-            # serialized settings or secret values in the diagnostic.
-            return
-
-    @staticmethod
-    def _restore_file(target: Path, backup: Path, existed: bool) -> None:
-        if existed:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary = target.with_suffix(target.suffix + ".recovery")
-            ConfigManagerSettingsStore._write_durable(temporary, backup.read_bytes())
-            os.replace(temporary, target)
-            ConfigManagerSettingsStore._fsync_directory(target.parent)
-        elif target.exists():
-            target.unlink()
-
-    @staticmethod
-    def _write_durable(path: Path, content: bytes) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            try:
-                os.fsync(handle.fileno())
-            except OSError:
-                pass
-
-    @staticmethod
-    def _fsync_directory(directory: Path) -> None:
-        try:
-            descriptor = os.open(directory, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            try:
-                os.fsync(descriptor)
-            except OSError:
-                pass
-        finally:
-            os.close(descriptor)
-
-    def _clear_journal(self, journal: dict | None) -> None:
-        if self._journal_path.exists():
-            self._journal_path.unlink()
-            self._fsync_directory(self._journal_path.parent)
-        if journal:
-            shutil.rmtree(journal["backup_dir"], ignore_errors=True)
-
-
-class LibraryMcpSaveTransaction:
-    """Checked, no-partial-write save boundary for one library-backed row."""
-
-    def __init__(
-        self,
-        *,
-        store: CheckedSettingsStore,
-        previous: Any,
-        candidate: Any,
-        overlay: dict,
-        registry=None,
-        registry_snapshot=None,
-        overlay_manager=None,
-        overlay_snapshot=None,
-        metrics: MetricsTrackerProtocol | None = None,
-    ):
-        self.store = store
-        self.previous = deepcopy(previous)
-        self.candidate = deepcopy(candidate)
-        self.overlay = deepcopy(overlay)
-        self.registry = registry
-        self.registry_snapshot = deepcopy(registry_snapshot)
-        self.overlay_manager = overlay_manager
-        if isinstance(overlay_snapshot, LocalLibraryOverlay):
-            self.overlay_snapshot = overlay_snapshot.model_dump(mode="json")
-        else:
-            self.overlay_snapshot = deepcopy(overlay_snapshot)
-        self._metrics = resolve_metrics(metrics)
-
-    def commit(self) -> SaveResult:
-        started_at = time.perf_counter()
-        if isinstance(self.candidate, AppSettings):
-            try:
-                validate_candidate_app_settings(
-                    self.candidate,
-                    target_id=infer_changed_server_id(self.previous, self.candidate),
-                )
-            except ValueError:
-                self._metrics.track_mcp_library_save(
-                    "validation_error", time.perf_counter() - started_at
-                )
-                logger.warning("mcp_library_save_failed outcome=validation_error")
-                raise
-        result = self.store.commit(
-            self.candidate,
-            self.overlay,
-            self.previous,
-            expected_previous_overlay=self.overlay_snapshot,
-        )
-        if not result.committed:
-            self._metrics.track_mcp_library_save(
-                result.category or "persistence_failure",
-                time.perf_counter() - started_at,
-            )
-            logger.warning(
-                "mcp_library_save_failed outcome=%s",
-                result.category or "persistence_failure",
-            )
-            return result
-        if self.overlay_manager is not None and self.overlay and not getattr(
-            self.store, "handles_overlay", False
-        ):
-            try:
-                overlay = LocalLibraryOverlay.model_validate(self.overlay)
-                self.overlay_manager.save_overlay(overlay)
-                if hasattr(self.overlay_manager, "get_overlay"):
-                    persisted = self.overlay_manager.get_overlay(overlay.library_id)
-                    if persisted.model_dump(mode="json") != overlay.model_dump(mode="json"):
-                        raise ValueError("overlay verification failed")
-            except Exception:
-                self.rollback()
-                return SaveResult(
-                    False, "persistence_failure", "MCP library overlay could not be saved"
-                )
-        self._metrics.track_mcp_library_save(
-            "commit", time.perf_counter() - started_at
-        )
-        logger.info("mcp_library_save_committed")
-        return result
-
-    def rollback(self) -> RollbackResult:
-        started_at = time.perf_counter()
-        result = self.store.restore(self.previous, self.overlay_snapshot)
-        try:
-            if (
-                self.overlay_manager is not None
-                and self.overlay_snapshot is not None
-                and not getattr(self.store, "handles_overlay", False)
-            ):
-                previous_overlay = LocalLibraryOverlay.model_validate(self.overlay_snapshot)
-                self.overlay_manager.save_overlay(previous_overlay)
-                if hasattr(self.overlay_manager, "get_overlay"):
-                    persisted = self.overlay_manager.get_overlay(previous_overlay.library_id)
-                    if (
-                        persisted.model_dump(mode="json")
-                        != previous_overlay.model_dump(mode="json")
-                    ):
-                        raise ValueError("overlay rollback verification failed")
-            if self.registry is not None and self.registry_snapshot is not None:
-                self.registry.restore_snapshot(self.registry_snapshot)
-        except Exception:
-            self._metrics.track_mcp_library_save(
-                "rollback_failure", time.perf_counter() - started_at
-            )
-            logger.warning("mcp_library_save_rollback_failed", exc_info=True)
-            return RollbackResult(
-                False, "rollback_failure", "MCP library state could not be restored"
-            )
-        self._metrics.track_mcp_library_save(
-            "rollback", time.perf_counter() - started_at
-        )
-        logger.warning("mcp_library_save_rolled_back")
-        return result
+__all__ = [
+    "CheckedSettingsStore",
+    "ConfigManagerSettingsStore",
+    "LibraryMcpSaveTransaction",
+    "McpPersistenceError",
+    "McpServerSettingsController",
+    "PersistenceDiagnostic",
+    "RollbackResult",
+    "SaveResult",
+    "classify_persistence_exception",
+]
 
 
 class McpServerSettingsController:
@@ -506,15 +161,31 @@ class McpServerSettingsController:
         )
         result = transaction.commit()
         if not result.committed:
-            raise ValueError(f"{result.category}: {result.safe_message}")
+            raise_persistence_error_from_save_result(result)
         try:
             self.registry.install_library_candidate(
                 configuration, candidate_overlay=candidate_overlay
             )
         except Exception as error:
             rollback = transaction.rollback()
+            logger.warning(
+                "mcp_library_registry_install_failed server_id=%s "
+                "failure_type=%s rollback_restored=%s",
+                configuration.id,
+                type(error).__name__,
+                "true" if rollback.restored else "false",
+            )
             if not rollback.restored:
-                raise RuntimeError(rollback.safe_message) from error
+                msg = rollback.safe_message or "MCP library state could not be restored"
+                if not msg.startswith("rollback_failure:"):
+                    msg = f"rollback_failure: {msg}"
+                raise McpPersistenceError(
+                    msg,
+                    category="rollback_failure",
+                    stage=rollback.stage or "rollback_settings",
+                    failure_type=rollback.failure_type,
+                    rollback_failed=True,
+                ) from error
             self.registry.restore_snapshot(previous_registry)
             raise
         self._settings.mcp_servers = updated_rows
@@ -755,11 +426,33 @@ class McpServerSettingsController:
             store=store, previous=previous_settings, candidate=candidate, overlay={}
         ).commit()
         if not result.committed:
-            raise ValueError(f"{result.category}: {result.safe_message}")
+            raise_persistence_error_from_save_result(result)
         try:
             self.registry.upsert(configuration)
-        except Exception:
-            store.restore(previous_settings)
+        except Exception as error:
+            rollback = store.restore(previous_settings)
+            logger.warning(
+                "mcp_server_registry_upsert_failed server_id=%s "
+                "failure_type=%s rollback_restored=%s",
+                configuration.id,
+                type(error).__name__,
+                "true" if rollback.restored else "false",
+            )
+            if not rollback.restored:
+                try:
+                    self.registry.restore_snapshot(previous_registry)
+                except Exception:
+                    pass
+                msg = rollback.safe_message or "Previous MCP settings could not be restored"
+                if not msg.startswith("rollback_failure:"):
+                    msg = f"rollback_failure: {msg}"
+                raise McpPersistenceError(
+                    msg,
+                    category="rollback_failure",
+                    stage=rollback.stage or "rollback_settings",
+                    failure_type=rollback.failure_type,
+                    rollback_failed=True,
+                ) from error
             self.registry.restore_snapshot(previous_registry)
             raise
         self._settings.mcp_servers = updated_rows
