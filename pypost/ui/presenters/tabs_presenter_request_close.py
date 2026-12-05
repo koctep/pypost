@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+import shiboken6
+
 if TYPE_CHECKING:
     from pypost.ui.presenters.tabs_presenter import TabsPresenter
 
@@ -37,6 +39,9 @@ def close_tabs_for_request_ids(
             if result.outcome != "success":
                 continue
         presenter._tabs.removeTab(index)
+        if isinstance(tab, RequestTab) and shiboken6.isValid(tab):
+            tab.setParent(None)
+            tab.deleteLater()
     if presenter._request_tab_count() == 0:
         presenter.add_new_tab(save_state=False)
     elif indices_to_close:

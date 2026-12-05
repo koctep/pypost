@@ -14,6 +14,7 @@ from bisect import bisect_right
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Sequence
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QMouseEvent, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QTextEdit, QToolTip
@@ -278,24 +279,36 @@ class ResponseMaskController(QObject):
 
     def clear(self) -> None:
         """Clears tracked spans, reveal memory, and visual highlights."""
+        if not shiboken6.isValid(self):
+            return
         memory_size = len(self._reveal_state)
         self._cancel_limited_hover()
         self._release_span_bindings()
         self._spans.clear()
         self._reveal_state.clear()
         self.update_visual_formats()
-        if self.code_view and self.code_view.viewport():
+        if (
+            self.code_view
+            and shiboken6.isValid(self.code_view)
+            and self.code_view.viewport()
+        ):
             self.code_view.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         QToolTip.hideText()
         logger.debug("reveal_state_cleared memory_size=%d", memory_size)
 
     def clear_spans(self) -> None:
         """Clears tracked spans and visuals but keeps path-keyed reveal memory."""
+        if not shiboken6.isValid(self):
+            return
         self._cancel_limited_hover()
         self._release_span_bindings()
         self._spans.clear()
         self.update_visual_formats()
-        if self.code_view and self.code_view.viewport():
+        if (
+            self.code_view
+            and shiboken6.isValid(self.code_view)
+            and self.code_view.viewport()
+        ):
             self.code_view.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         QToolTip.hideText()
         logger.debug(
@@ -421,6 +434,8 @@ class ResponseMaskController(QObject):
 
     def update_visual_formats(self) -> None:
         """Applies ExtraSelection styling to indicate clickable masked/revealed spans."""
+        if not self.code_view or not shiboken6.isValid(self.code_view):
+            return
         if not self._spans:
             self.code_view.setExtraSelections([])
             return
@@ -500,7 +515,10 @@ class ResponseMaskController(QObject):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Filters viewport mouse events for hover cursors, tooltips, and click-to-reveal."""
-        if self.code_view and watched is self.code_view.viewport():
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self.code_view):
+            return False
+        viewport = self.code_view.viewport()
+        if viewport is not None and watched is viewport:
             if event.type() == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
                 local_pos = event.position().toPoint()
                 global_pos = event.globalPosition().toPoint()

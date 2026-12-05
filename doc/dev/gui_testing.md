@@ -145,6 +145,40 @@ after the last `PASSED` line (PYPOST-1315).
    `tests/test_pypost_1441_failing_repro.py` runs `tests/test_ui_library_manager.py` with
    `-p tests.helpers.qt_root_audit_plugin` to enforce this contract.
 
+### Tab/presenter lifetime, `removeTab` cleanup, and `shiboken6.isValid` guards (PYPOST-1442)
+
+1. **Use bound slots and widget-owned relay signals in `TabsPresenter` (`PYSIDE-2299`).**
+   Connecting a child widget signal to a `lambda` that captures `self` pins `TabsPresenter`,
+   its `QTabWidget`, and every tab in Qt's C++ connection table where Python's cyclic GC
+   cannot collect them.
+   - `TabsPresenter.__init__` connects `self._header.new_tab_requested` to the bound slot
+     `self._on_new_tab_requested`.
+   - `RequestTab` defines `send_requested`, `save_requested`, and `save_as_requested` relay
+     signals (`Signal(object, object)`) emitted by its own bound slots
+     (`_on_editor_send_requested`, `_on_editor_save_requested`, `_on_editor_save_as_requested`),
+     and `TabsPresenter._wire_tab_signals` connects those relay signals to bound slots
+     (`_on_tab_send_requested`, `_on_tab_save_requested`, `_on_tab_save_as_requested`).
+2. **Detach and schedule deletion after `QTabWidget.removeTab()`.**
+   `QTabWidget.removeTab(index)` removes the page from the tab bar without deleting it, leaving
+   the page parented to `qt_tabwidget_stackedwidget`. In
+   `pypost/ui/presenters/tabs_presenter_request_close.py` (`close_tabs_for_request_ids`), after
+   `presenter._tabs.removeTab(index)`, check `isinstance(tab, RequestTab) and shiboken6.isValid(tab)`,
+   then call `tab.setParent(None)` and `tab.deleteLater()`.
+3. **Guard `QObject` / widget access with `shiboken6.isValid(...)` in event filters and teardown-reachable methods.**
+   During `QTabWidget` / widget destruction (`dispose_qt_root`), `viewport()` can deliver
+   teardown events after the parent C++ object is invalidated while `bool(self.code_view)` is
+   still `True`. `ResponseMaskController` (`pypost/ui/widgets/response_mask_controller.py`) guards
+   `eventFilter`, `clear`, `clear_spans`, and `update_visual_formats` with
+   `shiboken6.isValid(self)` and `shiboken6.isValid(self.code_view)` before accessing
+   `self.code_view` or `self.code_view.viewport()`.
+4. **Configure audited root prefixes via `QT_ROOT_AUDIT_PREFIXES`.**
+   `tests/helpers/qt_root_audit_plugin.py` reads `QT_ROOT_AUDIT_PREFIXES` (comma-separated
+   widget class-name prefixes, defaulting to `Library` when unset or empty).
+   `tests/test_pypost_1442_failing_repro.py` runs `tests/test_delete_open_tabs_integration.py`
+   with `QT_ROOT_AUDIT_PREFIXES=QTabWidget,QWidget` to verify 0 surviving top-level roots after
+   fixture teardown, while `tests/test_pypost_1441_failing_repro.py` continues to use the
+   default `Library` prefix.
+
 ### Patterns
 
 - **Dialogs**: patch `QMessageBox` / `QInputDialog` at the module that shows them.
@@ -314,6 +348,7 @@ once Python runs again.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `QT_QPA_PLATFORM` | `offscreen` | Headless Qt platform |
+| `QT_ROOT_AUDIT_PREFIXES` | `Library` | Comma-separated top-level widget class-name prefixes audited by `tests/helpers/qt_root_audit_plugin.py` |
 
 ## Running Tests
 
@@ -492,3 +527,6 @@ Engine DI examples: [websocket_session_engine.md](websocket_session_engine.md) Â
   large-batch `apply_theme` segfault deterministic repro and evidence baseline
   ([PYPOST-1212](https://pypost.atlassian.net/browse/PYPOST-1212) /
   [PYPOST-1117](https://pypost.atlassian.net/browse/PYPOST-1117))
+- [PYPOST-1442](https://pypost.atlassian.net/browse/PYPOST-1442) â€”
+  tab/presenter bound-slot lifetime, `removeTab` `deleteLater()`, `ResponseMaskController`
+  `shiboken6.isValid` guards, and `QT_ROOT_AUDIT_PREFIXES` root auditing
