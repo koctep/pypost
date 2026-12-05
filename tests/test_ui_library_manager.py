@@ -12,11 +12,12 @@ Tests:
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from pypost.core.git_service import GitLibraryService
 from pypost.core.local_overlay_manager import LocalOverlayManager
@@ -41,6 +42,7 @@ from pypost.ui.dialogs.library_dialogs import (
 )
 from pypost.ui.presenters.library_presenter import LibraryPresenter
 from pypost.ui import widget_ids
+from tests.helpers.qt_widget_dispose import dispose_qt_root
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -75,6 +77,17 @@ def sample_status(tmp_path: Path) -> GitRepoStatus:
         dirty_files=[],
         untracked_files=[],
     )
+
+
+@pytest.fixture
+def qt_roots(qapp: QApplication) -> Iterator[list[QWidget]]:
+    """Collect dialogs created by a test and dispose them (newest first) on teardown."""
+    roots: list[QWidget] = []
+    try:
+        yield roots
+    finally:
+        while roots:
+            dispose_qt_root(roots.pop(), qapp)
 
 
 class TestLibraryPresenter:
@@ -241,22 +254,24 @@ class TestLibraryPresenter:
 
 
 class TestLibraryDialogs:
-    def test_dirty_pull_warning_dialog_actions(self, qapp):
+    def test_dirty_pull_warning_dialog_actions(self, qapp, qt_roots):
         dialog = LibraryDirtyPullWarningDialog(
             library_id="test-lib",
             dirty_files=["collections/payment.json", "overlay.json"],
         )
+        qt_roots.append(dialog)
         assert dialog.action_selected == "cancel"
 
         dialog._on_commit_first()
         assert dialog.action_selected == "commit_first"
 
-    def test_commit_push_dialog(self, qapp):
+    def test_commit_push_dialog(self, qapp, qt_roots):
         dialog = LibraryCommitPushDialog(
             library_id="test-lib",
             dirty_files=["file1.json", "file2.json"],
             current_branch="main",
         )
+        qt_roots.append(dialog)
         assert dialog.get_selected_files() == ["file1.json", "file2.json"]
         assert dialog.get_commit_message() == ""
 
@@ -272,8 +287,9 @@ class TestLibraryDialogs:
         dialog._on_commit_and_push()
         assert dialog.selected_action == "commit_and_push"
 
-    def test_clone_dialog_auth_modes(self, qapp):
+    def test_clone_dialog_auth_modes(self, qapp, qt_roots):
         dialog = LibraryCloneDialog()
+        qt_roots.append(dialog)
         dialog.url_input.setText("https://github.com/org/repo.git")
         dialog.id_input.setText("custom-repo")
         dialog.branch_input.setText("dev")
@@ -301,7 +317,7 @@ class TestLibraryDialogs:
         assert auth_key.key_path == "/home/user/.ssh/id_rsa"
         assert auth_key.passphrase == "pass123"
 
-    def test_branch_switch_dialog(self, qapp):
+    def test_branch_switch_dialog(self, qapp, qt_roots):
         branches = [
             GitBranchInfo(name="main", short_name="main", is_current=True),
             GitBranchInfo(name="origin/feature", short_name="feature", is_remote=True),
@@ -311,6 +327,7 @@ class TestLibraryDialogs:
             branches=branches,
             current_branch="main",
         )
+        qt_roots.append(dialog)
         assert dialog.get_selected_branch() == "main"
         dialog.branch_combo.setCurrentIndex(1)
         assert dialog.get_selected_branch() == "feature"
@@ -318,6 +335,7 @@ class TestLibraryDialogs:
     def test_library_manager_dialog_integration(
         self,
         qapp,
+        qt_roots,
         tmp_path: Path,
         sample_manifest: LibraryManifest,
         sample_status: GitRepoStatus,
@@ -330,6 +348,7 @@ class TestLibraryDialogs:
         presenter = LibraryPresenter(service=service)
         with patch.object(presenter, "load_libraries", return_value=["payments-library"]):
             dialog = LibraryManagerDialog(presenter=presenter)
+        qt_roots.append(dialog)
 
         assert dialog.list_panel.list_widget.objectName() == widget_ids.LIBRARY_LIST
         assert dialog.detail_panel.pull_button.objectName() == widget_ids.LIBRARY_PULL_BUTTON

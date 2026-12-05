@@ -118,7 +118,32 @@ class TestMyWidget:
 For **unparented export UI roots** (environment / collection export suites), `close()` alone
 is not enough: drain DeferredDelete with
 [`dispose_qt_root`](export_ui_qt_dispose.md) while `qapp` is alive, or workers can SIGSEGV
-after the last PASS (PYPOST-1315).
+after the last `PASSED` line (PYPOST-1315).
+
+### Dialog lifetime rule: bound slots and `dispose_qt_root` (PYPOST-1441)
+
+1. **Never capture `self` in a Qt signal-connection `lambda`.**
+   A Qt signal connection holds a reference to the callable that Python's cyclic garbage
+   collector cannot traverse. If a dialog connects a signal from an owned child or presenter
+   to `lambda ...: self.<method>(...)`, the Qt connection pins the closure, which pins `self`,
+   which pins the presenter — preventing both from ever being released.
+   - **Rule**: Connect signals to bound slot methods on the widget/dialog (for example
+     `self.presenter.manifest_loaded.connect(self._on_manifest_loaded)` in
+     `pypost/ui/dialogs/library_dialogs.py`), never to a `lambda` that captures `self`.
+   - **Test-side corollary**: When monkeypatching methods in lifetime tests, patch on the
+     class (e.g., `mp.setattr(LibraryPresenter, "teardown", ...)`), not on an instance with
+     a closure that captures the instance.
+2. **Dispose dialogs in fixture teardown with `dispose_qt_root`.**
+   In UI test modules that construct dialogs (such as `tests/test_ui_library_manager.py`),
+   collect created dialogs in a `qt_roots` fixture and dispose them newest-first in
+   teardown via `dispose_qt_root(roots.pop(), qapp)` while `qapp` is still alive.
+3. **Audit surviving `Library*` roots.**
+   `tests/helpers/qt_root_audit_plugin.py` hooks `pytest_runtest_teardown` and inspects
+   `QApplication.topLevelWidgets()` with `shiboken6.isValid(widget)`. Any surviving
+   `Library*` widget causes `pytest_sessionfinish` to write
+   `SURVIVING_QT_ROOTS detected after fixture teardown:` to `stderr` and fail the session.
+   `tests/test_pypost_1441_failing_repro.py` runs `tests/test_ui_library_manager.py` with
+   `-p tests.helpers.qt_root_audit_plugin` to enforce this contract.
 
 ### Patterns
 
@@ -326,6 +351,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest \
 | Large-batch `apply_theme` segfault | Ticketed under epic [PYPOST-1117](https://pypost.atlassian.net/browse/PYPOST-1117): [PYPOST-1212](https://pypost.atlassian.net/browse/PYPOST-1212) (repro), [PYPOST-1213](https://pypost.atlassian.net/browse/PYPOST-1213) (diagnosis), [PYPOST-1214](https://pypost.atlassian.net/browse/PYPOST-1214) (mitigation + CI ownership). See [Large-Batch GUI apply_theme Segfault](gui_batch_segfault.md) for repro procedures, evidence baseline, and pass/fail contrast. |
 | Flaky `test_live_collection_tree_missing_option_raises` (parallel `make test`) | Ticketed under epic [PYPOST-1188](https://pypost.atlassian.net/browse/PYPOST-1188): [PYPOST-1215](https://pypost.atlassian.net/browse/PYPOST-1215) (repro), [PYPOST-1216](https://pypost.atlassian.net/browse/PYPOST-1216) (diagnosis), [PYPOST-1217](https://pypost.atlassian.net/browse/PYPOST-1217) (fix). Stabilized in PYPOST-1217 via post-ready event loop flush in `AgentAppSession.start()` and tree realization settlement in `_select_tree()`. See [Testing § Collection tree root cause](testing.md#collection-tree-parallel-flake-root-cause-pypost-1216). |
 | UI-wait segfault report | See the PYPOST-1152 note below. |
+| Post-PASS worker crash (`SIGSEGV` / `-11` or `SIGBUS` / `-7`) | Run with `PYTHONFAULTHANDLER=1` to capture late `gc.collect()` tracebacks (see below). |
 
 The historical `tests/test_ui_wait.py` segfault report remains unclassified and non-reproduced.
 [PYPOST-1152](https://pypost.atlassian.net/browse/PYPOST-1152) recorded 47/47 clean runs across
@@ -346,6 +372,29 @@ limited Python `faulthandler` diagnostics, before rerunning or interpreting the 
 result activates a focused investigation but does not establish a segfault, cause, or ownership.
 See [PYPOST-1152 architecture](../../ai-tasks/PYPOST-1152/20-architecture.md) for the evidence
 boundary and future-red workflow.
+
+### Capturing post-`pytest_unconfigure` GC crashes (`PYTHONFAULTHANDLER=1`)
+
+In `scripts/run_parallel_tests.py`, each test file runs `pytest.main(...)` in its own
+subprocess and exits via `os._exit(code)` (so `atexit` hooks never run). However, pytest
+8.4.2 runs `gc.collect()` five times during `unraisableexception` cleanup **after**
+`pytest_unconfigure` has already disabled `faulthandler`. A native crash (`SIGSEGV` / `-11`
+or `SIGBUS` / `-7`) during those post-unconfigure collection sweeps prints no Python traceback
+unless `PYTHONFAULTHANDLER=1` is set in the environment, which causes pytest to keep
+`faulthandler` enabled.
+
+To capture diagnostics for an intermittent post-PASS worker crash:
+
+```bash
+# Focused single-worker run
+PYTHONFAULTHANDLER=1 make test WORKERS=1 PYTEST_ARGS='tests/test_ui_library_manager.py'
+
+# Full parallel suite (the parallel runner forwards environment variables to workers)
+PYTHONFAULTHANDLER=1 make test
+```
+
+Preserve each failing worker's `stdout` and `stderr` (including any `faulthandler` traceback
+and `SURVIVING_QT_ROOTS` diagnostics) before rerunning.
 
 ## Agent UI e2e (in-process)
 

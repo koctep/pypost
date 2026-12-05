@@ -406,7 +406,7 @@ class LibraryManagerDialog(QDialog):
         self.presenter.operation_blocked.connect(self._on_operation_blocked)
         self.presenter.branches_loaded.connect(self._on_branches_loaded)
         self.presenter.dirty_files_loaded.connect(self._on_dirty_files_loaded)
-        self.presenter.manifest_loaded.connect(lambda m: self.collections_panel.update_manifest(m))
+        self.presenter.manifest_loaded.connect(self._on_manifest_loaded)
 
         # Connect Widget Signals
         self.list_panel.library_selected.connect(self._on_library_selected)
@@ -447,6 +447,10 @@ class LibraryManagerDialog(QDialog):
         is_selected = getattr(status, "library_id", None) == self.presenter.selected_library_id
         if status is None or is_selected:
             self.detail_panel.update_status(status)  # type: ignore[arg-type]
+
+    def _on_manifest_loaded(self, manifest: object) -> None:
+        """Show the manifest's collections; bound slot, so it does not pin the dialog."""
+        self.collections_panel.update_manifest(manifest)  # type: ignore[arg-type]
 
     def _on_operation_state_changed(
         self, library_id: str, operation: str, active: bool
