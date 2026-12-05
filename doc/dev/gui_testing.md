@@ -120,6 +120,10 @@ is not enough: drain DeferredDelete with
 [`dispose_qt_root`](export_ui_qt_dispose.md) while `qapp` is alive, or workers can SIGSEGV
 after the last `PASSED` line (PYPOST-1315).
 
+Similarly, `ActivatedWindow.__exit__` (`tests/helpers/qt_activation.py`) delegates teardown
+to `dispose_qt_root` so `DeferredDelete` events are drained synchronously when the context
+manager exits (PYPOST-1478).
+
 ### Dialog lifetime rule: bound slots and `dispose_qt_root` (PYPOST-1441)
 
 1. **Never capture `self` in a Qt signal-connection `lambda`.**

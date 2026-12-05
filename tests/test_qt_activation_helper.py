@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 
@@ -12,6 +13,7 @@ from tests.helpers.qt_activation import (
     activate_window,
     click_key,
 )
+from tests.helpers.qt_widget_dispose import dispose_qt_root
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -47,3 +49,26 @@ def test_activated_window_context_manager(qapp: QApplication) -> None:
 
         harness.click(Qt.Key.Key_B)
         assert harness.line_edit.text() == "b"
+
+
+def test_activated_window_exit_destroys_window_and_children(qapp: QApplication) -> None:
+    """Exiting ActivatedWindow must synchronously destroy window and child widgets."""
+    destroyed_events: list[bool] = []
+    with ActivatedWindow(timeout_ms=2000) as harness:
+        window = harness.window
+        line_edit = harness.line_edit
+        window.destroyed.connect(lambda *_args: destroyed_events.append(True))
+
+    assert destroyed_events == [True]
+    assert not shiboken6.isValid(window)
+    assert not shiboken6.isValid(line_edit)
+
+
+def test_activated_window_exit_is_idempotent_when_already_disposed(qapp: QApplication) -> None:
+    """Exiting ActivatedWindow after manual disposal must not raise."""
+    with ActivatedWindow(timeout_ms=2000) as harness:
+        window = harness.window
+        dispose_qt_root(window, qapp)
+        assert not shiboken6.isValid(window)
+
+    assert not shiboken6.isValid(window)
