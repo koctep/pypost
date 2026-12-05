@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import pytest
+import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
+
+from tests.helpers.qt_widget_dispose import dispose_qt_root
 
 ACTIVATION_SKIP: str = "window activation unavailable on this QPA platform"
 
@@ -59,7 +62,10 @@ class ActivatedWindow:
         click_key(self.line_edit, key, modifier)
 
     def __exit__(self, *_exc: object) -> None:
-        self.window.close()
-        QApplication.processEvents()
-        self.window.deleteLater()
-        QApplication.processEvents()
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            dispose_qt_root(self.window, app)
+            return
+        if shiboken6.isValid(self.window):
+            self.window.close()
+            self.window.deleteLater()
