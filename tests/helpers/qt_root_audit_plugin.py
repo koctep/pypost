@@ -1,18 +1,26 @@
-"""Pytest plugin that audits surviving ``Library*`` top-level Qt widgets after teardown.
+"""Pytest plugin that audits surviving top-level Qt widgets after teardown.
 
-Used by ``tests/test_pypost_1441_failing_repro.py`` to verify that every test in
-``tests/test_ui_library_manager.py`` disposes its created ``Library*`` dialogs
-during fixture teardown instead of leaving live top-level roots behind.
+Used by ``tests/test_pypost_1441_failing_repro.py`` (default ``Library`` prefix)
+and ``tests/test_pypost_1442_failing_repro.py`` (``QT_ROOT_AUDIT_PREFIXES``) to
+verify that every test disposes its created top-level Qt widgets during fixture
+teardown instead of leaving live top-level roots behind.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Iterator
 
 import pytest
 import shiboken6
 from PySide6.QtWidgets import QApplication
+
+
+def _audit_prefixes() -> tuple[str, ...]:
+    raw = os.environ.get("QT_ROOT_AUDIT_PREFIXES", "Library")
+    prefixes = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return prefixes or ("Library",)
 
 
 class _QtRootAuditState:
@@ -33,16 +41,18 @@ def pytest_runtest_teardown(
     item: pytest.Item,
     nextitem: pytest.Item | None,
 ) -> Iterator[None]:
-    """Record any ``Library*`` top-level widgets still valid after fixture teardown."""
+    """Record any matching top-level widgets still valid after fixture teardown."""
     del nextitem
     yield
     app = QApplication.instance()
     if not isinstance(app, QApplication):
         return
+    prefixes = _audit_prefixes()
     surviving = [
         type(widget).__name__
         for widget in app.topLevelWidgets()
-        if shiboken6.isValid(widget) and type(widget).__name__.startswith("Library")
+        if shiboken6.isValid(widget)
+        and any(type(widget).__name__.startswith(prefix) for prefix in prefixes)
     ]
     if surviving:
         state = item.config.stash.get(_AUDIT_KEY, None)

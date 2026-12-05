@@ -95,6 +95,10 @@ __all__ = ["PLUS_TAB_MARKER", "RequestTab", "TabsPresenter", "WebSocketTab"]
 class RequestTab(QWidget):
     """Container for a single RequestWidget + ResponseView pair."""
 
+    send_requested = Signal(object, object)
+    save_requested = Signal(object, object)
+    save_as_requested = Signal(object, object)
+
     def __init__(
         self,
         request_data: RequestData | None = None,
@@ -114,9 +118,22 @@ class RequestTab(QWidget):
         self.splitter.addWidget(self.response_view)
         self._content_layout.addWidget(self.splitter)
 
+        self.request_editor.send_requested.connect(self._on_editor_send_requested)
+        self.request_editor.save_requested.connect(self._on_editor_save_requested)
+        self.request_editor.save_as_requested.connect(self._on_editor_save_as_requested)
+
         self.worker: RequestWorker | None = None
         self._request_generation = 0
         self._terminal_claimed = False
+
+    def _on_editor_send_requested(self, request_data: RequestData) -> None:
+        self.send_requested.emit(self, request_data)
+
+    def _on_editor_save_requested(self, request_data: RequestData) -> None:
+        self.save_requested.emit(self, request_data)
+
+    def _on_editor_save_as_requested(self, request_data: RequestData) -> None:
+        self.save_as_requested.emit(self, request_data)
 
 
 class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
@@ -199,15 +216,17 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
         set_widget_id(self._tabs, REQUEST_TABS)
         self._header = RequestTabHeader(self)
         self._header.attach(self._tabs)
-        self._header.new_tab_requested.connect(
-            lambda: self.handle_new_tab("plus_button"),
-        )
+        self._header.new_tab_requested.connect(self._on_new_tab_requested)
         self._tabs.tabCloseRequested.connect(self.close_tab)
         self.request_persisted.connect(self._on_request_persisted)
 
     @property
     def widget(self) -> QTabWidget:
         return self._tabs
+
+    def _on_new_tab_requested(self) -> None:
+        """Open a new tab from the trailing plus button without a self-capturing lambda."""
+        self.handle_new_tab("plus_button")
 
     def _admission_open(self) -> bool:
         if self._teardown_started:
@@ -770,17 +789,23 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
 
     def _wire_tab_signals(self, tab: RequestTab) -> None:
         """Connects tab's internal signals to self."""
-        tab.request_editor.send_requested.connect(
-            lambda data, t=tab: self._handle_send_request(t, data)
-        )
-        tab.request_editor.save_requested.connect(
-            lambda data, t=tab: self._handle_save_request(t, data)
-        )
-        tab.request_editor.save_as_requested.connect(
-            lambda data, t=tab: self._handle_save_as_request(t, data)
-        )
+        tab.send_requested.connect(self._on_tab_send_requested)
+        tab.save_requested.connect(self._on_tab_save_requested)
+        tab.save_as_requested.connect(self._on_tab_save_as_requested)
         tab.request_editor.copy_curl_requested.connect(self._handle_copy_curl_request)
         tab.response_view.variable_set_requested.connect(self.variable_set_requested)
+
+    def _on_tab_send_requested(self, source_tab: object, request_data: object) -> None:
+        if isinstance(source_tab, RequestTab) and isinstance(request_data, RequestData):
+            self._handle_send_request(source_tab, request_data)
+
+    def _on_tab_save_requested(self, source_tab: object, request_data: object) -> None:
+        if isinstance(source_tab, RequestTab) and isinstance(request_data, RequestData):
+            self._handle_save_request(source_tab, request_data)
+
+    def _on_tab_save_as_requested(self, source_tab: object, request_data: object) -> None:
+        if isinstance(source_tab, RequestTab) and isinstance(request_data, RequestData):
+            self._handle_save_as_request(source_tab, request_data)
 
     def _handle_send_request(self, sender_tab: RequestTab, request_data: RequestData) -> None:
         """Admit a request while holding the same boundary as workspace teardown."""

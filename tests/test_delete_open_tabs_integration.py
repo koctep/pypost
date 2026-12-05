@@ -5,10 +5,13 @@ import pytest
 import unittest
 from unittest.mock import MagicMock
 
+from PySide6.QtWidgets import QApplication
+
 from pypost.models.models import Collection, RequestData
 from pypost.models.settings import AppSettings
 from pypost.ui.presenters.collections_presenter import CollectionsPresenter
 from pypost.ui.presenters.tabs_presenter import RequestTab, TabsPresenter
+from tests.helpers.qt_widget_dispose import dispose_qt_root
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -94,6 +97,19 @@ class FakeMetrics:
 class TestDeleteOpenTabsIntegration(unittest.TestCase):
     """End-to-end wiring: CollectionsPresenter.requests_deleted → TabsPresenter."""
 
+    def setUp(self):
+        self._presenters = []
+
+    def tearDown(self):
+        qapp = QApplication.instance()
+        for collections_presenter, tabs_presenter in reversed(self._presenters):
+            collections_presenter.teardown()
+            tabs_presenter.teardown()
+            if qapp is not None:
+                dispose_qt_root(collections_presenter._panel, qapp)
+                dispose_qt_root(tabs_presenter.widget, qapp)
+        self._presenters.clear()
+
     def _make_connected_presenters(self, collections, tab_requests=None):
         col_rm = CollectionsFakeRequestManager(collections)
         col_sm = FakeStateManager()
@@ -108,6 +124,7 @@ class TestDeleteOpenTabsIntegration(unittest.TestCase):
         collections_presenter.requests_deleted.connect(
             tabs_presenter.close_tabs_for_request_ids,
         )
+        self._presenters.append((collections_presenter, tabs_presenter))
         return collections_presenter, tabs_presenter
 
     def test_request_delete_closes_matching_open_tab(self):
