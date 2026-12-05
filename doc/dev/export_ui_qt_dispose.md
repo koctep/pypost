@@ -43,7 +43,7 @@ Related crash classes (do not conflate):
 | Env export fixture | `tests/test_environment_export_ui.py` | `_created_widgets` registry + autouse `dispose_qt_root` |
 | Env list/import suite | `tests/test_environment_list_widget.py` | Same registry + autouse pattern; product tests still `close()` in `finally` (belt-and-suspenders) |
 | Collection export suite | `tests/test_collection_export_ui.py` | `_created_presenters` registry + autouse `dispose_collections_export_fixture`; product tests still call dispose in `finally` |
-| Env export contract repro | `tests/test_environment_export_ui_teardown_repro.py` | Asserts disposed roots are invalid / not in `topLevelWidgets()` |
+| Env export contract repro | `tests/test_environment_export_ui_teardown_repro.py` | Positive `dispose_qt_root` guard, negative control without `DeferredDelete` drain (`PYPOST-1480`), and bounded subprocess matrix (`PYPOST-1315`) |
 | Env list contract repro | `tests/test_environment_list_widget_teardown_repro.py` | A-complete / A-incomplete / R-dispose / B (see below) |
 | Collections contract repro | `tests/test_collection_export_ui_teardown_repro.py` | A-complete / A-incomplete / R-autouse / B (see below) |
 | Module `qapp` | `tests/conftest.py` | Must remain alive for the whole dispose sequence |
@@ -185,6 +185,16 @@ make test PYTEST_ARGS="tests/test_environment_export_ui_teardown_repro.py \
   tests/test_environment_list_widget_teardown_repro.py \
   tests/test_environment_list_widget.py"
 ```
+
+## Environment export teardown repro (PYPOST-1315 / PYPOST-1480)
+
+Module: `tests/test_environment_export_ui_teardown_repro.py`.
+
+| Member | Role | Polarity |
+| --- | --- | --- |
+| `test_incomplete_env_dispose_leaves_no_live_environment_list_widget` | Full `dispose_qt_root` -> desired end-state | Positive guard: root invalid; no leftover `EnvironmentListWidget` |
+| `test_incomplete_env_dispose_without_deferred_delete_drain_leaves_live_widget` | `_incomplete_dispose_without_deferred_delete_drain` (`close()` -> `processEvents()` -> `deleteLater()` -> `processEvents()`, omitting `sendPostedEvents(..., DeferredDelete)`) | **Green** negative control (`PYPOST-1480`): asserts `EnvironmentListWidget` stays valid and in `topLevelWidgets()`, then disposes via `dispose_qt_root` in `finally` |
+| `test_bounded_env_export_ui_subprocess_evidence_matrix` | Bounded subprocess run of `tests/test_environment_export_ui.py` | Fails on native-crash exit codes (`SIGSEGV` / `SIGBUS`) |
 
 ## Environment list teardown repro (PYPOST-1358)
 

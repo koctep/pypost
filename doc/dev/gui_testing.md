@@ -118,7 +118,10 @@ class TestMyWidget:
 For **unparented export UI roots** (environment / collection export suites), `close()` alone
 is not enough: drain DeferredDelete with
 [`dispose_qt_root`](export_ui_qt_dispose.md) while `qapp` is alive, or workers can SIGSEGV
-after the last `PASSED` line (PYPOST-1315).
+after the last `PASSED` line (PYPOST-1315). The negative control
+`test_incomplete_env_dispose_without_deferred_delete_drain_leaves_live_widget` in
+`tests/test_environment_export_ui_teardown_repro.py` verifies that omitting the
+`DeferredDelete` drain leaves `EnvironmentListWidget` alive (PYPOST-1480).
 
 Similarly, `ActivatedWindow.__exit__` (`tests/helpers/qt_activation.py`) delegates teardown
 to `dispose_qt_root` so `DeferredDelete` events are drained synchronously when the context
