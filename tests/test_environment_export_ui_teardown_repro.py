@@ -48,6 +48,22 @@ def _leftover_environment_list_roots(qapp: QApplication) -> list[EnvironmentList
     return leftovers
 
 
+def _incomplete_dispose_without_deferred_delete_drain(
+    widget: EnvironmentListWidget,
+    qapp: QApplication,
+) -> None:
+    """Run partial teardown without draining DeferredDelete events.
+
+    Mirrors the incomplete ``close() -> processEvents() -> deleteLater() ->
+    processEvents()`` sequence (omitting ``QCoreApplication.sendPostedEvents(None,
+    QEvent.Type.DeferredDelete)``) used as the negative control for PYPOST-1480.
+    """
+    widget.close()
+    qapp.processEvents()
+    widget.deleteLater()
+    qapp.processEvents()
+
+
 def _describe_returncode(returncode: int) -> str:
     if returncode >= 0:
         return f"exit code {returncode}"
@@ -112,6 +128,39 @@ def test_incomplete_env_dispose_leaves_no_live_environment_list_widget(
         "No EnvironmentListWidget roots may remain in QApplication.topLevelWidgets() "
         f"after dispose; still live: {leftovers!r}"
     )
+
+
+def test_incomplete_env_dispose_without_deferred_delete_drain_leaves_live_widget(
+    qapp: QApplication,
+) -> None:
+    """Negative control: incomplete dispose without DeferredDelete drain leaves root live.
+
+    Executes ``close() -> processEvents() -> deleteLater() -> processEvents()``
+    without ``QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)``
+    and verifies ``EnvironmentListWidget`` remains valid and present in
+    ``QApplication.topLevelWidgets()``, then disposes via ``dispose_qt_root`` in
+    ``finally`` to prevent worker leaks.
+    """
+    widget = EnvironmentListWidget(
+        [Environment(name="Dev", variables={"HOST": "dev.example.com"})],
+    )
+    assert shiboken6.isValid(widget)
+    assert widget in qapp.topLevelWidgets() or widget.isWindow()
+
+    try:
+        _incomplete_dispose_without_deferred_delete_drain(widget, qapp)
+        assert shiboken6.isValid(widget), (
+            "incomplete dispose without DeferredDelete drain must leave "
+            "EnvironmentListWidget C++ object alive (negative control for PYPOST-1315)"
+        )
+        leftovers = _leftover_environment_list_roots(qapp)
+        assert leftovers and widget in leftovers, (
+            "incomplete dispose without DeferredDelete drain must leave "
+            "EnvironmentListWidget in QApplication.topLevelWidgets(); "
+            f"observed={leftovers!r}"
+        )
+    finally:
+        dispose_qt_root(widget, qapp)
 
 
 def test_bounded_env_export_ui_subprocess_evidence_matrix() -> None:
