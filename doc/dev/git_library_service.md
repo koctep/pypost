@@ -290,6 +290,30 @@ if manifest_path:
 
 ---
 
+## Clone Cancellation & Process-Group Termination (PYPOST-1529)
+
+Long-running `git clone` operations support cooperative mid-flight cancellation across the UI, service, and OS process-tree boundaries:
+
+1. **Token Propagation**:
+   - `LibraryPresenter._clone_worker()`, `LibraryManagerService.clone()`, `GitLibraryService.clone()`, and `GitLibraryService._run_git()` accept `cancellation_token: Optional[CancellationToken] = None` (forwarded via `call_with_cancellation_token`).
+2. **Process-Group Isolation**:
+   - `GitLibraryService._run_git()` spawns `git` via `subprocess.Popen(..., start_new_session=True)` on POSIX (or `creationflags=subprocess.CREATE_NEW_PROCESS_GROUP` on Windows) so `git` and all spawned child helper processes (such as `git-remote-http`, `git-upload-pack`, or `ssh`) share a single process group.
+3. **Bounded Process-Tree Termination**:
+   - A `CancellationToken` callback invokes `GitLibraryService._terminate_process_tree(proc, grace_s=0.5)`, which sends `SIGTERM` to the entire process group via `os.killpg(proc.pid, signal.SIGTERM)` (or `proc.terminate()` on Windows), waits up to `grace_s` (`0.5` seconds), and escalates to `os.killpg(proc.pid, signal.SIGKILL)` (`proc.kill()` on Windows) if the process has not exited.
+4. **Partial Clone Cleanup & Error Contract**:
+   - `_run_git()` raises `OperationCancelledError` when cancelled.
+   - `GitLibraryService.clone()` removes any partially created destination directory (`shutil.rmtree(dest_dir, ignore_errors=True)`) before re-raising `OperationCancelledError`.
+
+### Slow Integration Test
+
+Live OS process-tree cancellation is verified in [`tests/integration/test_git_cancel_process_tree.py`](../../tests/integration/test_git_cancel_process_tree.py) (marked `@pytest.mark.slow` and `@pytest.mark.timeout(30)`). It uses an offline `ThreadingHTTPServer` bound to `127.0.0.1:0` to stall `git clone` mid-flight, verifies both `git` and its child helper (`git-remote-http`) are active in `/proc`, triggers cancellation (both directly on `GitLibraryService.clone` and end-to-end via `LibraryPresenter.cancel_operation`), and asserts all recorded PIDs exit and the partial directory is removed:
+
+```bash
+make test PYTEST_ARGS="tests/integration/test_git_cancel_process_tree.py -m slow"
+```
+
+---
+
 ## Safety Guards
 
 ### Pre-Pull & Pre-Checkout Dirty Working Tree Checks
@@ -366,12 +390,15 @@ All log records are structured with key=value attributes and event identifiers.
 - `git_pull_blocked_dirty_tree`: `library_id=%s files=%s` — Pull prevented due to dirty tree.
 - `git_checkout_blocked_dirty_tree`: `library_id=%s files=%s` — Checkout prevented due to dirty tree.
 - `git_list_branches_failed`: `library_id=%s stderr=%s` — Branch listing returned non-zero.
+- `git_process_tree_kill_escalated`: `pid=%s grace_s=%s` — Process group did not exit within `grace_s` after `SIGTERM` and was escalated to `SIGKILL`.
 
 ### Informational Events (`INFO`)
 
 - `git_clone_started`: `library_id=%s url=%s branch=%s force=%s`
 - `git_clone_force_clearing_destination`: `path=%s`
 - `git_clone_success`: `library_id=%s path=%s manifest=%s`
+- `git_command_cancelled`: `subcommand=%s` — Git subprocess aborted via `CancellationToken`.
+- `git_clone_cancelled`: `library_id=%s path=%s cleaned_up=%s` — Clone cancelled and partial destination cleanup recorded.
 - `git_fetch_started` / `git_fetch_success`: `library_id=%s remote=%s`
 - `git_pull_started` / `git_pull_success`: `library_id=%s remote=%s branch=%s force=%s`
 - `git_checkout_started` / `git_checkout_success`: `library_id=%s branch=%s create=%s force=%s`
@@ -386,6 +413,7 @@ All log records are structured with key=value attributes and event identifiers.
 - `git_manifest_discovery_started` / `git_manifest_discovered` / `git_manifest_not_found`: Manifest discovery.
 - `git_status_started` / `git_status_completed`: Detailed branch, sync, and file counts.
 - `git_list_branches_started` / `git_list_branches_completed`: Branch enumeration summary.
+- `git_process_tree_terminated`: `pid=%s escalated=%s` — Process tree exited after `SIGTERM` (`escalated=False`) or `SIGKILL` (`escalated=True`).
 
 ### Credential Masking
 

@@ -1202,12 +1202,25 @@ class LibraryPresenter(QObject):
         library_id: str,
         branch: Optional[str],
         auth: Optional[GitAuthConfig],
+        cancellation_token: CancellationToken | None = None,
     ) -> GitOperationResult:
         """Execute clone through the configured service boundary."""
         if self.manager_service is not None:
-            return self.manager_service.clone(url, library_id, branch=branch, auth=auth)
-        return cast(Callable[..., GitOperationResult], getattr(self.service, "clone"))(
-            url, library_id=library_id, branch=branch, auth=auth
+            return call_with_cancellation_token(
+                self.manager_service.clone,
+                url,
+                library_id,
+                branch=branch,
+                auth=auth,
+                cancellation_token=cancellation_token,
+            )
+        return call_with_cancellation_token(
+            cast(Callable[..., GitOperationResult], getattr(self.service, "clone")),
+            url,
+            library_id=library_id,
+            branch=branch,
+            auth=auth,
+            cancellation_token=cancellation_token,
         )
 
     def _pull_worker(
