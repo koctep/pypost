@@ -777,6 +777,14 @@ class LibraryDetailWidget(QWidget):
                 button.setEnabled(enabled)
             self.set_source_type(self.source_label.text().removeprefix("Source: ").strip())
 
+    def show_cancelled_status(self, message: str) -> None:
+        """Display a transient cancellation status message in the details panel."""
+        self.progress_label.setText(message)
+
+    def clear_cancelled_status(self) -> None:
+        """Clear the transient cancellation status message."""
+        self.progress_label.setText("")
+
     @staticmethod
     def _display_time(value: object) -> str:
         """Render a known timestamp without substituting the dialog-open time."""

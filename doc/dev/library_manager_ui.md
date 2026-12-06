@@ -14,7 +14,8 @@ lifecycle actions, stale status handling, and a manageable model/view list. PYPO
 cooperative worker cancellation, dialog close-path lifecycle teardown, and stale result
 suppression to ensure clean dialog disposal without orphaned background processes. PYPOST-1527 adds
 `LibraryPresenterSettings` for configurable default and per-operation cancellation/teardown join
-grace periods.
+grace periods. PYPOST-1528 adds a transient, non-blocking cancellation status notification in the
+details panel when `LibraryPresenter.operation_cancelled` is emitted.
 
 ### Core Capabilities
 
@@ -166,13 +167,37 @@ str]]`. When an operation is cancelled or the presenter is torn down:
 `LibraryManagerDialog` overrides `closeEvent` and `reject`:
 
 - **`closeEvent(self, event: QCloseEvent) -> None`**:
-  Sets `self._closing = True`, calls `self.presenter.teardown()`, and passes the event to
-  `super().closeEvent(event)`. Ensures window [X] buttons or system close actions cooperatively
-  terminate background operations.
+  Sets `self._closing = True`, `self._torn_down = True`, and stops `self._cancel_status_timer`, then
+  calls `self.presenter.teardown()` and passes the event to `super().closeEvent(event)`. Ensures
+  window [X] buttons or system close actions cooperatively terminate background operations and
+  prevent post-close UI updates.
 - **`reject(self) -> None`**:
-  Invokes `self.presenter.teardown()` if not already closing, then delegates to
-  `super().reject()`. Guarantees Escape key dismissal or cancel button triggers clean presenter
-  teardown.
+  Sets `self._torn_down = True`, stops `self._cancel_status_timer`, invokes
+  `self.presenter.teardown()` if not already closing, then delegates to `super().reject()`.
+  Guarantees Escape key dismissal or cancel button triggers clean presenter teardown.
+
+### Transient Cancellation Status Notification (PYPOST-1528)
+
+`LibraryManagerDialog` surfaces cooperative operation cancellations as a transient inline banner in
+the details panel rather than a blocking modal dialog:
+
+- **Bound-Slot Wiring**: Connects `self.presenter.operation_cancelled` to the bound method slot
+  `_on_operation_cancelled(self, operation: str)` and `self._cancel_status_timer.timeout` to
+  `_clear_cancel_status(self)` (avoiding lambdas that would pin the dialog or presenter in memory).
+- **Details Panel Helpers**: `LibraryDetailWidget.show_cancelled_status(message: str)` sets
+  `progress_label` to `"Cancelled <op>."` (with underscores replaced by spaces, or
+  `"Operation cancelled."` if `operation` is empty/whitespace), and
+  `LibraryDetailWidget.clear_cancelled_status()` clears `progress_label`.
+- **Single-Shot Auto-Clear Timer**: `LibraryManagerDialog` defines
+  `CANCEL_STATUS_TIMEOUT_MS = 4000` and starts a parented single-shot `QTimer(self)`
+  (`_cancel_status_timer`) on each cancellation. Starting a new operation
+  (`_on_operation_state_changed` with `active=True`) or changing/clearing selection
+  (`_on_library_selected`, `_on_selection_cleared`) stops `_cancel_status_timer` so a prior
+  cancellation timer cannot clear a newly started operation's progress text.
+- **Teardown Guards**: Both `_on_operation_cancelled` and `_clear_cancel_status` return early when
+  `self._torn_down` is `True` or `not shiboken6.isValid(self)`, safely ignoring late signals or
+  timer callbacks during/after dialog teardown (including headless tests where `isVisible()` is
+  `False`).
 
 ### Signal Wiring and Late Signal Suppression
 
@@ -215,6 +240,14 @@ The presenter emits structured `INFO`, `WARNING`, and `ERROR` events. Context is
   presenter teardown begun (logs explicit `timeout_ms` or `settings.cancel_timeout_ms`).
 - `library_presenter_teardown_completed all_joined=%s` (`INFO`):
   presenter teardown and collection cleanup completed, reporting whether all workers joined.
+- `library_dialog_cancel_status_shown operation=%s timeout_ms=%d` (`DEBUG`):
+  transient cancellation banner displayed in `LibraryDetailWidget.progress_label` and single-shot
+  clear timer started.
+- `library_dialog_cancel_status_skipped reason=torn_down operation=%s` (`DEBUG`):
+  `operation_cancelled` signal ignored because `_torn_down` is `True` or `shiboken6.isValid(self)`
+  is `False`.
+- `library_dialog_cancel_status_cleared` (`DEBUG`):
+  transient cancellation banner cleared after `CANCEL_STATUS_TIMEOUT_MS` elapsed.
 
 ### Metrics Tracking
 
@@ -347,6 +380,11 @@ tests may use the no-op metrics implementation.
 
 ## Testing & Verification
 
+- `tests/test_pypost_1528_cancel_status_notification_repro.py`: PYPOST-1528 coverage for
+  `LibraryManagerDialog._on_operation_cancelled` bound-slot wiring, `LibraryDetailWidget`
+  `show_cancelled_status` / `clear_cancelled_status`, `CANCEL_STATUS_TIMEOUT_MS` single-shot timer
+  auto-clear and new-operation preemption, and `_torn_down` / `shiboken6.isValid` close-path
+  guards.
 - `tests/test_pypost_1527_cancel_grace_period_repro.py`: PYPOST-1527 coverage for
   `LibraryPresenterSettings` validation and precedence, per-operation and default grace periods,
   explicit `timeout_ms` overrides, zero-ms async cancellation, concurrent multi-operation

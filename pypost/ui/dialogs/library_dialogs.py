@@ -5,7 +5,8 @@ import logging
 from pathlib import Path
 from typing import Any, List, Optional
 
-from PySide6.QtCore import Qt
+import shiboken6
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QComboBox,
@@ -356,6 +357,8 @@ class LibraryBranchSwitchDialog(QDialog):
 class LibraryManagerDialog(QDialog):
     """Main management dialog for collection libraries."""
 
+    CANCEL_STATUS_TIMEOUT_MS = 4000
+
     def __init__(
         self,
         presenter: Optional[LibraryPresenter] = None,
@@ -366,6 +369,11 @@ class LibraryManagerDialog(QDialog):
         set_widget_id(self, LIBRARY_MANAGER_DIALOG)
         self.setWindowTitle("Collection Libraries Manager")
         self.resize(800, 520)
+
+        self._torn_down = False
+        self._cancel_status_timer = QTimer(self)
+        self._cancel_status_timer.setSingleShot(True)
+        self._cancel_status_timer.timeout.connect(self._clear_cancel_status)
 
         self.presenter = presenter or LibraryPresenter(metrics=metrics)
 
@@ -399,6 +407,7 @@ class LibraryManagerDialog(QDialog):
         self.presenter.entry_updated.connect(self._on_entry_updated)
         self.presenter.status_updated.connect(self._on_status_updated)
         self.presenter.operation_state_changed.connect(self._on_operation_state_changed)
+        self.presenter.operation_cancelled.connect(self._on_operation_cancelled)
         self.presenter.operation_completed_for_library.connect(
             self._on_operation_completed
         )
@@ -456,17 +465,48 @@ class LibraryManagerDialog(QDialog):
         self, library_id: str, operation: str, active: bool
     ) -> None:
         """Show operation progress in both the affected row and selected details."""
+        if active and self._cancel_status_timer.isActive():
+            self._cancel_status_timer.stop()
+            if library_id != self.presenter.selected_library_id:
+                self.detail_panel.clear_cancelled_status()
         self.list_panel.set_operation_state(library_id, operation, active)
         if library_id == self.presenter.selected_library_id:
             self.detail_panel.set_operation_state(operation, active)
 
+    def _on_operation_cancelled(self, operation: str) -> None:
+        """Display a transient cancellation status in the details panel."""
+        if self._torn_down or not shiboken6.isValid(self):
+            logger.debug(
+                "library_dialog_cancel_status_skipped reason=torn_down operation=%s",
+                operation,
+            )
+            return
+        op_label = operation.strip().replace("_", " ")
+        message = f"Cancelled {op_label}." if op_label else "Operation cancelled."
+        self.detail_panel.show_cancelled_status(message)
+        self._cancel_status_timer.start(self.CANCEL_STATUS_TIMEOUT_MS)
+        logger.debug(
+            "library_dialog_cancel_status_shown operation=%s timeout_ms=%d",
+            op_label or "unknown",
+            self.CANCEL_STATUS_TIMEOUT_MS,
+        )
+
+    def _clear_cancel_status(self) -> None:
+        """Clear the transient cancellation status after the display timeout."""
+        if self._torn_down or not shiboken6.isValid(self):
+            return
+        self.detail_panel.clear_cancelled_status()
+        logger.debug("library_dialog_cancel_status_cleared")
+
     def _on_selection_cleared(self) -> None:
         """Clear presenter and detail state when filtering removes the selection."""
+        self._cancel_status_timer.stop()
         self.presenter.select_library(None, refresh=False)
         self.detail_panel.clear_details()
         self.collections_panel.update_manifest(None)
 
     def _on_library_selected(self, library_id: str) -> None:
+        self._cancel_status_timer.stop()
         self.detail_panel.clear_details()
         self.presenter.select_library(library_id, refresh=False)
         manifest = self.presenter.cached_manifest
@@ -710,6 +750,8 @@ class LibraryManagerDialog(QDialog):
     def closeEvent(self, event: QCloseEvent) -> None:
         """Cooperatively tear down presenter and in-flight workers on dialog close."""
         self._closing = True
+        self._torn_down = True
+        self._cancel_status_timer.stop()
         try:
             self.presenter.teardown()
             super().closeEvent(event)
@@ -718,6 +760,8 @@ class LibraryManagerDialog(QDialog):
 
     def reject(self) -> None:
         """Cooperatively tear down presenter and in-flight workers on dialog dismissal."""
+        self._torn_down = True
+        self._cancel_status_timer.stop()
         if not getattr(self, "_closing", False):
             self.presenter.teardown()
         super().reject()
