@@ -442,6 +442,19 @@ clean lifecycle termination for worker threads, ASGI servers, and asynchronous b
 | `default_timeout` | `float` | `2.0` (2.0s) | Bounded fallback deadline for thread termination. |
 | `progress_log_interval` | `float` | `0.500` (500ms) | Cadence for thread drain `INFO` logs. |
 
+#### Polymorphic Thread Join Protocols (`SupportsJoin`, `SupportsWait`, `SupportsWaitOrJoin`)
+
+`pypost/core/cancellation.py` defines and exports structural typing protocols for polymorphic
+thread/worker objects accepted by `adaptive_thread_join` (PYPOST-1521):
+
+- **`SupportsJoin`** (`@runtime_checkable` `Protocol`): `is_alive() -> bool` and
+  `join(timeout: float | None = None) -> None` (standard `threading.Thread` and joinable doubles).
+- **`SupportsWait`** (`@runtime_checkable` `Protocol`): `isRunning() -> bool` and
+  `wait(msecs: int, /) -> bool | None` (Qt `QThread` and waitable doubles).
+- **`SupportsWaitOrJoin`** (`TypeAlias`): `SupportsJoin | SupportsWait`, used as the parameter type
+  for `adaptive_thread_join(thread: SupportsWaitOrJoin | None, ...)` and its internal helpers
+  (`_is_thread_alive`, `_slice_join`, `_resolve_thread_name`).
+
 #### `adaptive_thread_join` Algorithm
 
 Rather than blocking on a rigid `thread.join(timeout=2.0)`, `adaptive_thread_join` uses progressive

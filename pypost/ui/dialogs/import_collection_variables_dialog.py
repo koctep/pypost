@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pypost.core.cancellation import adaptive_thread_join
+from pypost.core.cancellation import SupportsWaitOrJoin, adaptive_thread_join
 from pypost.core.collection_variable_import import (
     ConflictStrategy,
     ImportSummary,
@@ -333,7 +333,7 @@ class ImportCollectionVariablesDialog(QDialog):
 
     def _cancel_and_join_worker(
         self,
-        worker: Any,
+        worker: SupportsWaitOrJoin | None,
         name: str = "Worker",
         timeout: float = 1.0,
     ) -> bool:

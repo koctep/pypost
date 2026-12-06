@@ -14,7 +14,7 @@ import inspect
 import logging
 import threading
 import time
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeAlias, TypeVar, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,28 @@ class AdaptiveJoinPolicy:
     progress_log_interval: float = 0.500
 
 
-def _is_thread_alive(thread: Any) -> bool:
+@runtime_checkable
+class SupportsJoin(Protocol):
+    """Structural protocol for Python threading.Thread-like joinable workers."""
+
+    def is_alive(self) -> bool: ...
+
+    def join(self, timeout: float | None = None) -> None: ...
+
+
+@runtime_checkable
+class SupportsWait(Protocol):
+    """Structural protocol for Qt QThread-like waitable workers."""
+
+    def isRunning(self) -> bool: ...
+
+    def wait(self, msecs: int, /) -> bool | None: ...
+
+
+SupportsWaitOrJoin: TypeAlias = SupportsJoin | SupportsWait
+
+
+def _is_thread_alive(thread: SupportsWaitOrJoin | None) -> bool:
     """Polymorphic check whether a thread or QThread worker is still alive."""
     if thread is None:
         return False
@@ -193,7 +214,7 @@ def _is_thread_alive(thread: Any) -> bool:
     return False
 
 
-def _slice_join(thread: Any, slice_timeout: float) -> None:
+def _slice_join(thread: SupportsWaitOrJoin, slice_timeout: float) -> None:
     """Polymorphic join or wait helper for threading.Thread or QThread workers."""
     join_fn = getattr(thread, "join", None)
     if callable(join_fn):
@@ -208,7 +229,9 @@ def _slice_join(thread: Any, slice_timeout: float) -> None:
             wait_fn(slice_timeout)
 
 
-def _resolve_thread_name(thread: Any, thread_name: str | None = None) -> str:
+def _resolve_thread_name(
+    thread: SupportsWaitOrJoin | None, thread_name: str | None = None
+) -> str:
     """Resolve thread name using explicit name, attribute, or class name."""
     if thread_name:
         return thread_name
@@ -228,7 +251,7 @@ def _resolve_thread_name(thread: Any, thread_name: str | None = None) -> str:
 
 
 def adaptive_thread_join(
-    thread: Any | None,
+    thread: SupportsWaitOrJoin | None,
     timeout: float | None = None,
     *,
     policy: AdaptiveJoinPolicy | None = None,
@@ -347,6 +370,9 @@ __all__ = [
     "CancellationToken",
     "CancellationTokenSource",
     "OperationCancelledError",
+    "SupportsJoin",
+    "SupportsWait",
+    "SupportsWaitOrJoin",
     "adaptive_thread_join",
     "call_with_cancellation_token",
 ]
