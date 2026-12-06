@@ -1,25 +1,118 @@
 # Code Quality and Maintainability Audit
 
-This document summarizes the PyPost code quality and maintainability audit (PYPOST-687). It
+This document summarizes the PyPost code quality and maintainability audits: the current
+**PYPOST-1616** re-audit (2026-12-06) and the prior **PYPOST-687** baseline (2026-06-12). It
 complements [solid_audit.md](solid_audit.md) (SOLID and regression caps) and cross-references
 [test_audit.md](test_audit.md) (suite health).
 
-## Audit Report
+## Audit Reports
 
-Full report:
-[ai-tasks/PYPOST-687/30-audit-report.md](../../ai-tasks/PYPOST-687/30-audit-report.md)
+- **Current audit (PYPOST-1616):**
+  [ai-tasks/PYPOST-1616/30-audit-report.md](../../ai-tasks/PYPOST-1616/30-audit-report.md)
+  | **Follow-up debt:**
+  [ai-tasks/PYPOST-1616/60-tech-debt.md](../../ai-tasks/PYPOST-1616/60-tech-debt.md)
+- **Historical baseline (PYPOST-687):**
+  [ai-tasks/PYPOST-687/30-audit-report.md](../../ai-tasks/PYPOST-687/30-audit-report.md)
+  | **Follow-up debt:**
+  [ai-tasks/PYPOST-687/60-tech-debt.md](../../ai-tasks/PYPOST-687/60-tech-debt.md)
 
-**Date:** 2026-06-12 | **Scope:** Lint, complexity, duplication, naming, error handling, SOLID
-alignment, dead code
+**Current Date:** 2026-12-06 | **Scope:** Lint and test-lint baselines, `mypy` baseline debt,
+module/function size and complexity, `FILE_CAPS` posture, duplication, dead code, exception
+handling, thread-safety, cooperative cancellation, and Qt signal/slot lifecycle hygiene
 
-## Executive Summary
+## Executive Summary (PYPOST-1616)
+
+Since PYPOST-687, `pypost/` grew from **141 to 333** Python modules (+136%) and from **~16,425 to
+70,191** physical LOC (+327%). All four static Make gates pass, but the audit recorded **12
+findings (0 P0, 4 P1, 5 P2, 3 P3)**, concentrated in production concurrency and Qt lifecycle
+hygiene, intra-function complexity, and broad exception handling.
+
+| Metric (2026-12-06) | Value |
+| --- | --- |
+| `pypost/` modules / physical LOC | 333 / 70,191 |
+| `make lint` | **PASS** (`0` flake8 errors in `pypost/`; `408` frozen test-lint occurrences) |
+| `make typecheck` | **PASS** (`175` frozen `mypy` errors: `23` core, `0` models, `152` ui) |
+| `make check-baseline-metrics` | **PASS** (`0` violations; `15 / 18` `FILE_CAPS` under 10% headroom, `3` at 0%) |
+| `make verify-ai-tasks` | **PASS** |
+| Modules `>= 500` LOC / uncapped | 31 / 29 |
+| Functions `>= 80` LOC | 84 (was 12) |
+| Functions with McCabe `CC >= 20` | 32 |
+| `except Exception` in `pypost/` | 204 (was 29; `1.77` → `2.91` per kLOC) |
+| Bare `except:` | 0 |
+| `from __future__ import annotations` | 320 / 333 (96.1%) |
+| `QThread` subclasses using `CancellationToken` | 3 / 14 |
+| `adaptive_thread_join` call sites | 4 |
+| `Signal(object)` declarations | 55 / 161 (34.2%) |
+
+**PYPOST-687 reconciliation:** of the 13 recommendations (`R-P1-001`–`R-P3-004`,
+PYPOST-728–PYPOST-740), **7 are Resolved** and **6 are Partially Resolved** (`R-P2-002`
+`tabs_presenter.py` size, `R-P2-003` fold scanners, `R-P2-004` broad catches, `R-P2-005` `mypy`,
+`R-P2-007` `make lint` in CI, `R-P3-002` postponed annotations). None regressed outright; the
+regressions are codebase-wide (function length and `except Exception` density).
+
+## Key Findings & Follow-up Debt (PYPOST-1616)
+
+All items below are open. Nothing in this table has been remediated yet.
+
+| Debt | Jira | Priority | Findings | Scope |
+| --- | --- | --- | --- | --- |
+| `TD-1` | [PYPOST-1646](https://pypost.atlassian.net/browse/PYPOST-1646) | High | `F-P1-001`, `F-P1-004` | Unsafe `QThread` wrapper disposal and post-close callback races in UI owners; `HistoryPanel` / `HistoryManager` teardown fencing (`TD-1256-04`) |
+| `TD-2` | [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) | High | `F-P1-002` | Process kills, sync I/O, and Qt `emit(...)` held under locks in `McpProcessSupervisor`, `MCPServerRegistry`, `EnvPresenter` |
+| `TD-3` | [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648) | High | `F-P1-003` | Decompose extreme-complexity functions (`LibraryVariableResolver.resolve` `CC=79`, `_monitor_loop` `CC=65` / `ND=10`, `worker_main`) |
+| `TD-4` | [PYPOST-1649](https://pypost.atlassian.net/browse/PYPOST-1649) | High | `F-P1-004` | Route timed-out joins through `adaptive_thread_join` / `ZombieThreadRegistry`; raise `CancellationToken` adoption |
+| `TD-5` | [PYPOST-1650](https://pypost.atlassian.net/browse/PYPOST-1650) | Medium | `F-P2-001` | Burn down the `23` `pypost/core/` `mypy` errors; honest `\| None` returns in `tabs_presenter.py` |
+| `TD-6` | [PYPOST-1651](https://pypost.atlassian.net/browse/PYPOST-1651) | Medium | `F-P2-001`, `F-P3-003` | Burn down the `152` `pypost/ui/` `mypy` errors; split or rename `mixins.py` |
+| `TD-7` | [PYPOST-1652](https://pypost.atlassian.net/browse/PYPOST-1652) | Medium | `F-P2-002` | Restore `FILE_CAPS` headroom, cap five uncapped 500–999 LOC modules, parameter objects |
+| `TD-8` | [PYPOST-1653](https://pypost.atlassian.net/browse/PYPOST-1653) | Medium | `F-P2-003` | Consolidate triplicated save orchestrators, tab close/rename, save shortcuts, fold-scanner loops |
+| `TD-9` | [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654) | Medium | `F-P2-004`, `F-P3-003` | Restore tracebacks on `22` broad-catch `logger.error` calls; log in `LibraryOperationWorker` |
+| `TD-10` | [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655) | Medium | `F-P2-004` | Narrow broad catches in the densest modules; centralize `24` `QMessageBox` calls in `library_dialogs.py` |
+| `TD-11` | [PYPOST-1656](https://pypost.atlassian.net/browse/PYPOST-1656) | Medium | `F-P2-005` | Narrow `Signal(object)` payloads; explicit `.disconnect()` on short-lived disposal paths |
+| `TD-12` | [PYPOST-1657](https://pypost.atlassian.net/browse/PYPOST-1657) | Low | `F-P3-001`, `F-P3-002` | Remove `197` LOC of dead legacy shims and `11` unused helpers; fix static-analysis doc and convention drift |
+
+**Covered by existing tickets (no new issue):**
+[PYPOST-1626](https://pypost.atlassian.net/browse/PYPOST-1626) (`MYPY_PATHS` onboarding of
+`pypost/agent/`, `main.py`, `daemon.py`; splitting and capping the `>1,000` LOC modules),
+[PYPOST-1635](https://pypost.atlassian.net/browse/PYPOST-1635) (CI parity for `lint-tests` and
+`make typecheck`), and [PYPOST-1645](https://pypost.atlassian.net/browse/PYPOST-1645)
+(high-signal `F811` / `F401` / `F841` test-lint burn-down). Log-severity policy is cross-referenced
+to the sibling observability audit [PYPOST-1617](https://pypost.atlassian.net/browse/PYPOST-1617).
+
+**Known doc drift:** [static_type_checking.md](static_type_checking.md) still cites `180` known
+`mypy` errors; the live baseline is `175`. The fix is tracked in
+[PYPOST-1657](https://pypost.atlassian.net/browse/PYPOST-1657) (`TD-12`). Treat `make typecheck`
+output as authoritative.
+
+## Concurrency and Qt Lifecycle Conventions
+
+PYPOST-1616 added thread-safety, cooperative cancellation, and Qt signal/slot lifecycle hygiene as
+audit pillars. The conventions already exist; adoption is incomplete. When adding or changing a
+background worker or a lifecycle owner:
+
+- **Joins:** use `adaptive_thread_join` and hand a timed-out worker to `ZombieThreadRegistry`
+  instead of a raw bounded `.wait()` / `.join()`. See
+  [zombie_thread_registry.md](zombie_thread_registry.md).
+- **Cancellation:** check `CancellationToken` or `isInterruptionRequested()` in `QThread.run()`.
+  Do not drop the last Python reference to a running `QThread`.
+- **Teardown:** implement the idempotent `teardown(timeout_ms=...) -> TeardownResult` contract and
+  guard late slots with `if self._teardown_started: return`. See
+  [presenter_teardown.md](presenter_teardown.md).
+- **Locks:** snapshot state under the lock, release it, then run process kills, joins, storage
+  I/O, and Qt `emit(...)` outside the critical section (`ZombieThreadRegistry` pattern).
+- **Signals and timers:** prefer concrete `Signal(...)` payload types over `object`; pass a
+  receiver context to `QTimer.singleShot(...)` so Qt drops the callback if the receiver is gone.
+
+Verified positive controls: `0` bare `except:`, `0` unreachable statements, `0` shadowed native
+`finished` / `destroyed` signals, and `0` unbounded zero-argument `.wait()` / `.join()` calls in
+`pypost/`. Known gaps are tracked in `TD-1`, `TD-2`, `TD-4`, and `TD-11` above.
+
+## Historical Baseline (PYPOST-687, 2026-06-12)
 
 | Metric | Value |
 | --- | --- |
 | `pypost/` modules | 141 |
 | `pypost/` LOC | ~16,425 |
-| `make lint` | **PASS** (flake8 clean) |
-| SOLID cap check | **FAIL** (3 violations) |
+| `make lint` | **FAIL** (4 flake8 errors; fixed in PYPOST-729 / PYPOST-737) |
+| SOLID cap check | **FAIL** (3 violations; fixed in PYPOST-728) |
 | Functions ≥80 LOC | 12 |
 | `except Exception` in `pypost/` | 29 |
 
@@ -30,8 +123,13 @@ exceeded on `main_window` and `template_service`; lint no longer clean.
 ## Lint Hygiene
 
 ```bash
-make lint   # flake8 on pypost/ only
+make lint        # test-lint baseline, flake8 on pypost/, user-doc lint and link checks
+make typecheck   # mypy baseline gate on pypost/core, pypost/models, pypost/ui
 ```
+
+`make lint` runs `lint-tests` first (`scripts/check_test_lint_baseline.py`, `408` frozen legacy
+occurrences in `test-lint-baseline.json`), then `flake8 --jobs=1 pypost/`, then the user-doc
+linters. As of PYPOST-1616 the `pypost/` flake8 run is clean.
 
 Historical failures (2026-06-12 audit) — **all remediated in PYPOST-729**:
 
@@ -42,33 +140,66 @@ Historical failures (2026-06-12 audit) — **all remediated in PYPOST-729**:
 | `mixins.py` | Trailing blank line at EOF (W391) | **Done** — [PYPOST-729](https://pypost.atlassian.net/browse/PYPOST-729) |
 | `request_editor.py` | Line too long (E501) | **Done** — [PYPOST-729](https://pypost.atlassian.net/browse/PYPOST-729) |
 
-CI installs flake8; wiring `make lint` into the workflow is tracked in
-[PYPOST-736](https://pypost.atlassian.net/browse/PYPOST-736).
+CI parity is only partial: `.github/workflows/test.yml` runs `flake8 pypost/` and the user-doc
+linters directly ([PYPOST-736](https://pypost.atlassian.net/browse/PYPOST-736)), but it omits
+`lint-tests` and has no standalone `make typecheck` step. Closing that gap is tracked in
+[PYPOST-1635](https://pypost.atlassian.net/browse/PYPOST-1635).
 
 ## SOLID Regression Caps
 
 ```bash
-.venv/bin/python scripts/audit_baseline_metrics.py --check
-pytest tests/test_solid_audit_baseline.py -v
+make check-baseline-metrics   # scripts/audit_baseline_metrics.py --check
 ```
 
-| Module | LOC | Cap | Status |
+The PYPOST-687 cap failures (`main_window.py` 383/300, `MainWindow` class 343/260,
+`template_service.py` 204/200) were resolved in PYPOST-728. On 2026-12-06 (PYPOST-1616) the gate
+passes across all `18` `FILE_CAPS` entries plus the `MainWindow` class cap, but headroom is nearly
+exhausted:
+
+| Module | LOC | Cap | Headroom |
 | --- | ---: | ---: | --- |
-| `main_window.py` | 383 | 300 | **FAIL** |
-| `MainWindow` class | 343 | 260 | **FAIL** |
-| `template_service.py` | 204 | 200 | **FAIL** |
-| `tabs_presenter.py` | 715 | 785 | OK (9% headroom) |
-| `metrics.py` | 161 | 165 | OK (2% headroom) |
+| `core/collection_item_dispatch.py` | 83 | 83 | **0%** |
+| `core/qt/worker.py` | 180 | 180 | **0%** |
+| `ui/presenters/collections_presenter.py` | 535 | 535 | **0%** |
+| `core/template_service.py` | 264 | 265 | 0.4% |
+| `core/mcp_server_impl.py` | 403 | 407 | 1.0% |
+| `core/websocket_registry.py` | 129 | 131 | 1.5% |
+| `ui/main_window.py` (`MainWindow` class) | 462 (414) | 477 (426) | 3.1% (2.8%) |
+| `ui/presenters/tabs_presenter.py` | 1,080 | 1,165 | 7.3% |
+| `core/qt/metrics.py` | 63 | 70 | 10.0% |
+
+The full table is in
+[§ 4.1 of the PYPOST-1616 report](../../ai-tasks/PYPOST-1616/30-audit-report.md). Of the `31`
+modules at `>= 500` LOC, `29` are uncapped. Restoring headroom and capping five 500–999 LOC
+modules is tracked in [PYPOST-1652](https://pypost.atlassian.net/browse/PYPOST-1652); splitting
+and capping the `>1,000` LOC modules is tracked in
+[PYPOST-1626](https://pypost.atlassian.net/browse/PYPOST-1626).
 
 See [solid_audit.md](solid_audit.md) for cap refresh procedure.
 
 ## Complexity Hotspots
 
+Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting depth `ND`):
+
+| Function | LOC | `CC` | `ND` |
+| --- | ---: | ---: | ---: |
+| `core/variable_resolver.py` `LibraryVariableResolver.resolve` | 267 | 79 | 5 |
+| `core/mcp_process_supervisor.py` `McpProcessSupervisor._monitor_loop` | 340 | 65 | 10 |
+| `core/mcp_worker_process.py` `worker_main` | 209 | 45 | 5 |
+| `ui/dialogs/mcp_servers_dialog.py` `_McpServerEditor.__init__` | 229 | 43 | 4 |
+| `core/mcp_server_registry.py` `MCPServerRegistry.reconcile_references` | 169 | 40 | 4 |
+
+Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
+PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
+now 81 LOC.
+
+PYPOST-687 hotspots (2026-06-12), kept for reference:
+
 | File / function | LOC | Notes |
 | --- | ---: | --- |
-| `tabs_presenter.py` | 715 | Tab/send/save orchestration |
-| `encryption_migration.py` | 656 | Migration orchestration |
-| `_rewrite_environments` | 225 | Single longest function |
+| `tabs_presenter.py` | 715 | Tab/send/save orchestration (1,080 LOC on 2026-12-06) |
+| `encryption_migration.py` | 656 | Migration orchestration (752 LOC on 2026-12-06) |
+| `_rewrite_environments` | 225 | Single longest function (split in PYPOST-730) |
 | `request_service._execute_http_with_retry` | 145 | HTTP retry loop |
 
 `metrics_registry._init_metrics` was split into domain helpers (`_init_gui_metrics`,
@@ -129,7 +260,9 @@ must confirm a destructive step.
 
 1. Log the failure (`logger.error` with context, or `logger.exception` for unexpected errors).
 2. Show a dialog via a helper in `pypost/ui/collection_item_dialogs.py` — do not call
-   `QMessageBox` directly in presenters except for flows not yet migrated (tracked in tech debt).
+   `QMessageBox` directly in presenters except for flows not yet migrated. The largest
+   unmigrated flow is `pypost/ui/dialogs/library_dialogs.py` (`24` direct calls), tracked in
+   [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655).
 3. Keep dialog **titles and bodies** in helpers or `environment_messages.py`; presenters pass
    domain facts only.
 
@@ -190,31 +323,52 @@ log-only or log+dialog.
 - **~37 modules** log errors; **~20 QMessageBox** call sites centralized in
   `collection_item_dialogs.py` (PYPOST-539)
 
+### Inventory (2026-12-06 re-audit, PYPOST-1616)
+
+- **204 `except Exception`** plus `4` `except BaseException` across `490` handlers (`2.91` per
+  kLOC, up from `1.77`). The original PYPOST-733 targets stayed clean; the growth is in newer
+  subsystems (`mcp_process_supervisor.py` `20`, `library_presenter.py` `17`,
+  `mcp_persistence_transaction.py` `13`, `mcp_server_registry.py` `12`). Narrowing is tracked in
+  [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655).
+- **22 broad catches log with `logger.error` but no `exc_info=True`**, so the traceback is lost,
+  and `LibraryOperationWorker.run()` emits `operation_failed` without logging. Both are tracked in
+  [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654). In a broad catch, use
+  `logger.exception` or pass `exc_info=True`.
+- **80 direct `QMessageBox` call sites**: `53` in `collection_item_dialogs.py` (the helper hub),
+  `24` in `library_dialogs.py`, `3` elsewhere.
+- Layer rules hold for `models/` (no broad catches, no logging) and `core/` (no Qt dialogs).
+
 Convention documented in **PYPOST-739** (R-P3-003).
 
 ## PYPOST-40 Alignment
 
 | Theme | Status |
 | --- | --- |
-| MainWindow decomposition | Done — but cap exceeded |
+| MainWindow decomposition | Done — cap breach resolved in PYPOST-728 (462 / 477 LOC on 2026-12-06) |
 | Metrics / template injection | Resolved |
 | RequestService injection | Partial — documented in [testability.md](testability.md) |
-| Fold scanner duplication | Open — JSON/XML/YAML parallel `_scan_regions` |
+| Fold scanner duplication | Partial — shared `scan_utils.py` extracted (PYPOST-732); JSON/XML `_scan_regions` loops remain ([PYPOST-1653](https://pypost.atlassian.net/browse/PYPOST-1653)) |
 
 ## Follow-up Work
 
-Prioritized remediation (2 P1, 7 P2, 4 P3) is listed in
-[ai-tasks/PYPOST-687/60-tech-debt.md](../../ai-tasks/PYPOST-687/60-tech-debt.md). Jira tickets
-are created by the sprint orchestrator.
+- **PYPOST-1616 (current):** `12` Debt issues
+  [PYPOST-1646](https://pypost.atlassian.net/browse/PYPOST-1646)–[PYPOST-1657](https://pypost.atlassian.net/browse/PYPOST-1657)
+  (`4` High, `7` Medium, `1` Low), listed in
+  [Key Findings & Follow-up Debt](#key-findings--follow-up-debt-pypost-1616) and in
+  [ai-tasks/PYPOST-1616/60-tech-debt.md](../../ai-tasks/PYPOST-1616/60-tech-debt.md).
+- **PYPOST-687 (baseline):** prioritized remediation (2 P1, 7 P2, 4 P3) in
+  [ai-tasks/PYPOST-687/60-tech-debt.md](../../ai-tasks/PYPOST-687/60-tech-debt.md), tracked as
+  PYPOST-728–PYPOST-740. PYPOST-1616 found 7 of the 13 recommendations resolved and 6 partially
+  resolved.
 
 ## Related Audits
 
 Sibling Code Audit summaries — hub:
 [documentation_audit.md § Code Audit Hub](documentation_audit.md#code-audit-hub).
 
-- [Architecture and Package Boundary Audit (PYPOST-684)](architecture_audit.md)
-- [Security and Secrets Handling Audit (PYPOST-685)](security_audit.md)
-- [Test Coverage and Quality Audit (PYPOST-686)](test_audit.md)
+- [Architecture and Package Boundary Audit (PYPOST-684 / PYPOST-1613)](architecture_audit.md)
+- [Security and Secrets Handling Audit (PYPOST-685 / PYPOST-1614)](security_audit.md)
+- [Test Coverage and Quality Audit (PYPOST-686 / PYPOST-1615)](test_audit.md)
 - [Observability and Logging Audit (PYPOST-688)](observability_audit.md)
 - [Performance and Scalability Audit (PYPOST-689)](performance_audit.md)
 - [Documentation and ADR Alignment Audit (PYPOST-690)](documentation_audit.md)

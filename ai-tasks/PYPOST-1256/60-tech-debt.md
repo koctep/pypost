@@ -16,7 +16,7 @@ test change is made by this step. Step 7 was accepted after the independent revi
 | TD-1256-01 | Admission fencing | Medium | Task-caused; candidate follow-up, no Jira issue created in this step |
 | TD-1256-02 | Teardown-result immutability and diagnostics | Medium | Task-caused; candidate follow-up, no Jira issue created in this step |
 | TD-1256-03 | Environment failure state | Medium | Task-caused; candidate follow-up, no Jira issue created in this step |
-| TD-1256-04 | Late history-panel delivery coverage | Medium | Task-caused test gap; candidate follow-up, no Jira issue created in this step |
+| TD-1256-04 | Late history-panel delivery coverage | Medium | Task-caused test gap; ticketed with PYPOST-1616 TD-1, Jira: [PYPOST-1646](https://pypost.atlassian.net/browse/PYPOST-1646) |
 | TD-1256-05 | Telemetry exporter concurrency | Medium | Task-caused; candidate follow-up, no Jira issue created in this step |
 | TD-1256-06 | Ledger retention and duplicate shutdown handoff | Low | Task-caused; monitor and consolidate before ticketing |
 | TD-1256-07 | Behavioral contract remains dynamically typed | Low | Accepted compatibility trade-off; no follow-up currently required |
