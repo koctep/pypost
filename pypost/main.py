@@ -191,6 +191,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     composed.mcp_registry.stop_all()
     composed.metrics.stop_server()
 
+    from pypost.core.zombie_thread_registry import get_zombie_thread_registry
+
+    get_zombie_thread_registry().shutdown(timeout=2.0)
+
     sys.exit(exit_code)
 
 

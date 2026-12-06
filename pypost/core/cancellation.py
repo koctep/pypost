@@ -257,6 +257,7 @@ def adaptive_thread_join(
     policy: AdaptiveJoinPolicy | None = None,
     token: CancellationToken | None = None,
     thread_name: str | None = None,
+    track_on_timeout: bool = True,
 ) -> bool:
     """Join a thread using adaptive backoff polling and deadline enforcement.
 
@@ -318,13 +319,18 @@ def adaptive_thread_join(
 
     # Reached deadline while thread is still running
     elapsed = time.monotonic() - start_time
+    alive = _is_thread_alive(thread)
     logger.warning(
         "Worker thread exceeded join deadline: thread=%s elapsed=%.3fs timeout=%.3fs alive=%s",
         name,
         elapsed,
         max_timeout,
-        _is_thread_alive(thread),
+        alive,
     )
+    if track_on_timeout and alive:
+        from pypost.core.zombie_thread_registry import get_zombie_thread_registry
+
+        get_zombie_thread_registry().register(thread, name=name)
     return False
 
 

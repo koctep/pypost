@@ -15,6 +15,7 @@ from pypost.core.daemon_config import (
     validate_daemon_paths,
 )
 from pypost.core.qt.daemon_runtime import DaemonRuntime
+from pypost.core.zombie_thread_registry import get_zombie_thread_registry
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         application.exec()
     finally:
         runtime.shutdown()
+        get_zombie_thread_registry().shutdown(timeout=2.0)
         heartbeat.stop()
         for signal_number, handler in previous_handlers.items():
             signal.signal(signal_number, handler)
