@@ -43,6 +43,7 @@ from pypost.core.collection_messages import (
     format_import_validating_message,
 )
 from pypost.core.import_conflicts import ImportConflictDecision
+from pypost.core.library_manager_protocol import LibraryManagerProtocol
 from pypost.core.metrics_protocol import MetricsTrackerProtocol, resolve_metrics
 from pypost.core.qt.collection_import_parse_worker import (
     CollectionImportParseWorker,
@@ -92,7 +93,7 @@ class CollectionImportActions(QObject):
         show_status: Callable[[str], None] | None = None,
         clear_status: Callable[[], None] | None = None,
         metrics: MetricsTrackerProtocol | None = None,
-        library_manager: object | None = None,
+        library_manager: LibraryManagerProtocol | None = None,
         library_import_service: object | None = None,
         library_selector: Callable[[QWidget, list[object]], list[object] | None]
         | None = None,

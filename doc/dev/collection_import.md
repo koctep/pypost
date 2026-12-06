@@ -225,6 +225,28 @@ PYPOST-1452 resolved this via:
 - **Repro & regression suite**: Verified in
   `tests/test_forward_cancellation_nested_helpers_repro.py`.
 
+### Library manager protocol and static typing (PYPOST-1518)
+
+As a follow-up to **PYPOST-1452**, **PYPOST-1518** replaces untyped `Any` / `object | None`
+collaborator annotations and `getattr` lookups with a structural `typing.Protocol` contract:
+
+- **Protocol module (`pypost/core/library_manager_protocol.py`)**: Defines
+  `@runtime_checkable class LibraryManagerProtocol(Protocol)` with `list_connections` and
+  `get_connection` signatures matching `LibraryManagerService` (including optional
+  `cancellation_token: CancellationToken | None = None`), keeping imports acyclic across core and
+  UI modules.
+- **Service typing (`pypost/core/library_collection_import.py`)**:
+  `LibraryCollectionImportService.__init__` accepts `library_manager: LibraryManagerProtocol`
+  (re-exported in `__all__`). `_connections()` and `_find_connection()` access
+  `self.library_manager.list_connections` and `self.library_manager.get_connection` directly
+  through `call_with_cancellation_token(...)` instead of `getattr(..., None)`, preserving runtime
+  compatibility with legacy test doubles that omit `cancellation_token`.
+- **Presenter wiring**: `CollectionImportActions.__init__`
+  (`pypost/ui/presenters/collection_import_actions.py`) and `CollectionsPresenter.__init__`
+  (`pypost/ui/presenters/collections_presenter.py`) accept
+  `library_manager: LibraryManagerProtocol | None = None`.
+- **Contract test**: Verified in `tests/test_library_manager_protocol_repro.py`.
+
 ### Usage and API
 
 The service is injectable and does not require Qt:

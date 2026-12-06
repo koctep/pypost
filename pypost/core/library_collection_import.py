@@ -27,6 +27,7 @@ from pypost.core.collection_import import (
 )
 from pypost.core.collection_import_apply import apply_imported_collections
 from pypost.core.import_conflicts import ImportConflictDecision
+from pypost.core.library_manager_protocol import LibraryManagerProtocol
 from pypost.core.library_manifest import find_and_read_manifest
 from pypost.models.library_manager import LibraryConnectionRecord, LibrarySourceType
 from pypost.models.models import Collection, LibraryCollectionLink
@@ -178,7 +179,7 @@ LibraryImportResolution = LibraryCollectionImportResolution
 class LibraryCollectionImportService:
     """Read connected library collections and apply safe active imports."""
 
-    def __init__(self, *, library_manager: Any) -> None:
+    def __init__(self, *, library_manager: LibraryManagerProtocol) -> None:
         self.library_manager = library_manager
 
     def list_entries(
@@ -515,11 +516,8 @@ class LibraryCollectionImportService:
         try:
             if cancellation_token is not None:
                 cancellation_token.throw_if_cancellation_requested()
-            list_connections = getattr(self.library_manager, "list_connections", None)
-            if not callable(list_connections):
-                return []
             records = call_with_cancellation_token(
-                list_connections,
+                self.library_manager.list_connections,
                 cancellation_token=cancellation_token,
             )
             if cancellation_token is not None:
@@ -547,17 +545,15 @@ class LibraryCollectionImportService:
             for record in self._connections(cancellation_token=cancellation_token):
                 if record.stable_id == stable_id:
                     return record
-            get_connection = getattr(self.library_manager, "get_connection", None)
-            if callable(get_connection):
-                record = call_with_cancellation_token(
-                    get_connection,
-                    stable_id,
-                    cancellation_token=cancellation_token,
-                )
-                if cancellation_token is not None:
-                    cancellation_token.throw_if_cancellation_requested()
-                if isinstance(record, LibraryConnectionRecord):
-                    return record
+            matched = call_with_cancellation_token(
+                self.library_manager.get_connection,
+                stable_id,
+                cancellation_token=cancellation_token,
+            )
+            if cancellation_token is not None:
+                cancellation_token.throw_if_cancellation_requested()
+            if isinstance(matched, LibraryConnectionRecord):
+                return matched
             return None
         except OperationCancelledError:
             logger.debug(
@@ -732,4 +728,5 @@ __all__ = [
     "LibraryImportEntry",
     "LibraryImportMode",
     "LibraryImportResolution",
+    "LibraryManagerProtocol",
 ]

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QTreeView, QWidget
 
 from pypost.core.collection_export import build_export_payload
 from pypost.core.collection_import import load_collection_import_candidates
+from pypost.core.library_manager_protocol import LibraryManagerProtocol
 from pypost.core.metrics_protocol import MetricsTrackerProtocol, resolve_metrics
 from pypost.core.request_persisted_fields import copy_request_for_isolated_tab
 from pypost.core.request_manager import RequestManager
@@ -67,7 +68,7 @@ class CollectionsPresenter(QObject):
         *,
         read_import_file: ReadImportFile | None = None,
         serialize_collection: Callable[[Collection], dict] | None = build_export_payload,
-        library_manager: object | None = None,
+        library_manager: LibraryManagerProtocol | None = None,
         library_import_service: object | None = None,
         library_selector: Callable[[QWidget, list[object]], list[object] | None]
         | None = None,
