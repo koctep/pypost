@@ -44,7 +44,7 @@ conventions.
 
 ### Audits
 
-1. [Architecture and Package Boundary Audit (PYPOST-684)](architecture_audit.md)
+1. [Architecture and Package Boundary Audit (PYPOST-684 / PYPOST-1613)](architecture_audit.md)
 1. [SOLID and Maintainability Audit](solid_audit.md)
 1. [Security and Secrets Handling Audit (PYPOST-685)](security_audit.md)
 1. [Test Coverage and Quality Audit (PYPOST-686)](test_audit.md)
