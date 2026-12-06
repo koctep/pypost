@@ -6,12 +6,18 @@ branch management, working tree dirty guards, and manifest discovery.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import signal
 import subprocess
+import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from pypost.core.cancellation import CancellationToken, OperationCancelledError
 from pypost.core.git_auth import GitAuthEnvironmentManager, transient_git_auth_env
 from pypost.core.library_manifest import MANIFEST_CANDIDATE_NAMES
 from pypost.models.git_library import (
@@ -115,12 +121,58 @@ class GitLibraryService:
         """Check whether git executable is available on system PATH."""
         return shutil.which(self.git_binary) is not None
 
+    def _terminate_process_tree(self, proc: subprocess.Popen[str], grace_s: float = 0.5) -> None:
+        """Terminate a spawned git process and its entire child process tree."""
+        if proc.poll() is not None:
+            return
+
+        if sys.platform != "win32":
+            def _soft_kill() -> None:
+                os.killpg(proc.pid, signal.SIGTERM)
+
+            def _hard_kill() -> None:
+                os.killpg(proc.pid, signal.SIGKILL)
+
+            soft_kill: Callable[[], None] = _soft_kill
+            hard_kill: Callable[[], None] = _hard_kill
+        else:
+            soft_kill = proc.terminate
+            hard_kill = proc.kill
+
+        for action, should_wait in ((soft_kill, True), (hard_kill, False)):
+            try:
+                action()
+            except OSError:
+                pass
+            if should_wait:
+                try:
+                    proc.wait(timeout=grace_s)
+                    logger.debug(
+                        "git_process_tree_terminated pid=%s escalated=%s",
+                        proc.pid,
+                        False,
+                    )
+                    return
+                except subprocess.TimeoutExpired:
+                    logger.warning(
+                        "git_process_tree_kill_escalated pid=%s grace_s=%s",
+                        proc.pid,
+                        grace_s,
+                    )
+            else:
+                logger.debug(
+                    "git_process_tree_terminated pid=%s escalated=%s",
+                    proc.pid,
+                    True,
+                )
+
     def _run_git(
         self,
         args: list[str],
         cwd: Optional[Path] = None,
         auth: Optional[GitAuthConfig] = None,
         timeout: Optional[float] = None,
+        cancellation_token: Optional[CancellationToken] = None,
     ) -> tuple[int, str, str]:
         """Execute a git command within an isolated environment.
 
@@ -129,28 +181,40 @@ class GitLibraryService:
             cwd: Working directory for command execution.
             auth: Optional GitAuthConfig for transient credential injection.
             timeout: Timeout in seconds.
+            cancellation_token: Optional token to abort the git process tree mid-flight.
 
         Returns:
             tuple[int, str, str]: (returncode, stdout, stderr)
 
         Raises:
             GitDiagnosticError: If git executable is missing or operation times out.
+            OperationCancelledError: If cancellation_token is cancelled before or during execution.
         """
+        if cancellation_token is not None:
+            cancellation_token.throw_if_cancellation_requested()
+
         t = timeout if timeout is not None else self.default_timeout
         cmd = [self.git_binary] + args
+        start_new_session = sys.platform != "win32"
+        creationflags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if sys.platform == "win32"
+            else 0
+        )
 
         with transient_git_auth_env(auth) as env:
             try:
-                proc = subprocess.run(
+                proc = subprocess.Popen(
                     cmd,
                     cwd=cwd,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
                     errors="replace",
                     env=env,
-                    timeout=t,
+                    start_new_session=start_new_session,
+                    creationflags=creationflags,
                 )
-                return proc.returncode, proc.stdout, proc.stderr
             except FileNotFoundError as exc:
                 logger.error("git_binary_not_found binary=%s error=%s", self.git_binary, exc)
                 raise GitDiagnosticError(
@@ -158,14 +222,66 @@ class GitLibraryService:
                     message=f"Git executable '{self.git_binary}' not found on system PATH",
                     repo_path=cwd,
                 ) from exc
+
+            proc_lock = threading.Lock()
+            proc_done = False
+            cancelled_flag = threading.Event()
+            unregister: Optional[Callable[[], None]] = None
+
+            if cancellation_token is not None:
+
+                def _on_cancel() -> None:
+                    cancelled_flag.set()
+                    with proc_lock:
+                        if proc_done:
+                            return
+                        self._terminate_process_tree(proc)
+
+                unregister = cancellation_token.register_callback(_on_cancel)
+
+            subcommand = args[0] if args else "unknown"
+
+            def _raise_if_cancelled(cause: Optional[BaseException] = None) -> None:
+                if cancelled_flag.is_set() or (
+                    cancellation_token is not None and cancellation_token.is_cancellation_requested
+                ):
+                    reason = (
+                        cancellation_token.cancellation_reason
+                        if cancellation_token is not None
+                        else None
+                    )
+                    logger.info("git_command_cancelled subcommand=%s", subcommand)
+                    err = OperationCancelledError(reason or "Git operation was cancelled.")
+                    if cause is not None:
+                        raise err from cause
+                    raise err
+
+            try:
+                stdout, stderr = proc.communicate(timeout=t)
             except subprocess.TimeoutExpired as exc:
-                subcommand = args[0] if args else "unknown"
+                with proc_lock:
+                    if not proc_done:
+                        self._terminate_process_tree(proc)
+                try:
+                    proc.communicate(timeout=1.0)
+                except Exception:
+                    pass
+                _raise_if_cancelled(exc)
                 logger.error("git_command_timeout subcommand=%s timeout=%s", subcommand, t)
                 raise GitDiagnosticError(
                     code=GitDiagnosticErrorCode.TIMEOUT,
                     message=f"Git command '{' '.join(args)}' timed out after {t}s",
                     repo_path=cwd,
                 ) from exc
+            finally:
+                with proc_lock:
+                    proc_done = True
+                if unregister is not None:
+                    unregister()
+
+            _raise_if_cancelled()
+
+            return proc.returncode, stdout, stderr
 
     def _classify_git_error(
         self,
@@ -291,6 +407,7 @@ class GitLibraryService:
         auth: Optional[GitAuthConfig] = None,
         force: bool = False,
         timeout: Optional[float] = None,
+        cancellation_token: Optional[CancellationToken] = None,
     ) -> GitOperationResult:
         """Clone a remote repository into the library storage directory.
 
@@ -301,13 +418,18 @@ class GitLibraryService:
             auth: Optional authentication configuration.
             force: If True, overwrite existing destination directory.
             timeout: Optional operation timeout in seconds.
+            cancellation_token: Optional token to cancel the clone mid-flight.
 
         Returns:
             GitOperationResult: Structured operation result.
 
         Raises:
             GitDiagnosticError: If destination is not empty, clone fails, or auth fails.
+            OperationCancelledError: If cancelled via cancellation_token.
         """
+        if cancellation_token is not None:
+            cancellation_token.throw_if_cancellation_requested()
+
         dest_dir = self.get_library_dir(library_id)
         sanitized_url = sanitize_git_url(url)
         logger.info(
@@ -335,12 +457,25 @@ class GitLibraryService:
         if branch:
             args.extend(["-b", branch])
 
-        ret, stdout, stderr = self._run_git(
-            args,
-            cwd=None,
-            auth=auth,
-            timeout=timeout or self.default_timeout,
-        )
+        try:
+            ret, stdout, stderr = self._run_git(
+                args,
+                cwd=None,
+                auth=auth,
+                timeout=timeout or self.default_timeout,
+                cancellation_token=cancellation_token,
+            )
+        except OperationCancelledError:
+            cleaned_up = dest_dir.exists()
+            if cleaned_up:
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            logger.info(
+                "git_clone_cancelled library_id=%s path=%s cleaned_up=%s",
+                library_id,
+                dest_dir,
+                cleaned_up,
+            )
+            raise
 
         if ret != 0:
             # Clean up destination directory if clone failed partially

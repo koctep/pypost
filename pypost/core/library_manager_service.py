@@ -7,7 +7,11 @@ from pathlib import Path
 import shutil
 from typing import Any, Callable, Optional, cast
 
-from pypost.core.cancellation import CancellationToken, OperationCancelledError
+from pypost.core.cancellation import (
+    CancellationToken,
+    OperationCancelledError,
+    call_with_cancellation_token,
+)
 from pypost.core.git_service import GitLibraryService, sanitize_git_url
 from pypost.core.library_connection_store import LibraryConnectionStore
 from pypost.core.library_manifest import find_and_read_manifest, validate_manifest_collections
@@ -353,9 +357,21 @@ class LibraryManagerService:
         library_id: str,
         branch: Optional[str] = None,
         auth: Optional[GitAuthConfig] = None,
+        cancellation_token: Optional[CancellationToken] = None,
     ) -> GitOperationResult:
         """Clone, validate, and durably register a managed library."""
-        result = self.git_service.clone(url, library_id=library_id, branch=branch, auth=auth)
+        if cancellation_token is not None:
+            cancellation_token.throw_if_cancellation_requested()
+        result = call_with_cancellation_token(
+            self.git_service.clone,
+            url,
+            library_id=library_id,
+            branch=branch,
+            auth=auth,
+            cancellation_token=cancellation_token,
+        )
+        if cancellation_token is not None:
+            cancellation_token.throw_if_cancellation_requested()
         clone_id = result.library_id or library_id
         path = self.git_service.get_library_dir(clone_id)
         try:
