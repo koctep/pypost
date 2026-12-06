@@ -478,7 +478,10 @@ polling to dynamically balance rapid termination response with minimal CPU overh
    ```text
    Worker thread exceeded join deadline: thread=mcp-38101 elapsed=2.003s timeout=2.000s alive=True
    ```
-   The function returns `False`. In
+   When `track_on_timeout=True` (the default), `adaptive_thread_join` also registers the
+   still-alive worker in `get_zombie_thread_registry()` for periodic reaping and bounded exit
+   cleanup (see [Zombie Thread Registry and Reaper](zombie_thread_registry.md)). The function
+   returns `False`. In
    [`MCPServerManager.stop_server`](file:///home/src/pypost/core/qt/mcp_server.py),
    join uses a local thread snapshot (the worker may clear `_server_thread` on its own exit —
    PYPOST-1362). The manager sets `_server_thread = None` only when that snapshot is no longer
