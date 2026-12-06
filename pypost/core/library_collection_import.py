@@ -364,6 +364,8 @@ class LibraryCollectionImportService:
                             collection_index=collection_index,
                         )
                     )
+            except OperationCancelledError:
+                raise
             except LibraryCollectionImportError as exc:
                 errors.extend(self._entry_error(entry, error) for error in exc.errors)
             except Exception as exc:  # noqa: BLE001 - resolution is per selection

@@ -265,6 +265,33 @@ handling in `LibraryManagerService.read_collection()`:
   `read_manifest` and `list_manifest_collections` and remaining active under `python -O`.
 - **Contract test**: Verified in `tests/test_pypost_1519_failing_repro.py`.
 
+### Multi-threaded nested cancellation stress and propagation (PYPOST-1520)
+
+**PYPOST-1520** validates nested cooperative cancellation under real multi-threaded contention
+and fixes an exception-swallowing bug in `LibraryCollectionImportService.resolve_entries()`:
+
+- **`resolve_entries` cancellation propagation (`pypost/core/library_collection_import.py`)**:
+  `resolve_entries()` now catches and re-raises `OperationCancelledError` before
+  `except LibraryCollectionImportError` and `except Exception`, ensuring mid-flight cancellation
+  from nested `_find_connection()` / `get_connection()` / `list_connections()` calls unwinds
+  cleanly instead of being recorded as a per-entry diagnostic error.
+- **Multi-threaded stress suite (`tests/test_nested_cancellation_concurrency_stress.py`)**:
+  - **Group A (Mid-flight cross-thread cancellation)**: Uses deterministic `threading.Event`
+    gates to cancel `CancellationTokenSource` from another thread while
+    `LibraryManagerService` (`read_collection`, `list_manifest_collections`) and
+    `LibraryCollectionImportService` (`list_entries`, `resolve_entries`) are mid-flight,
+    verifying prompt `OperationCancelledError` propagation.
+  - **Group B (Concurrent disconnect/delete races)**: Races active nested reads against
+    concurrent connection disconnection/deletion and duplicate disconnect/delete calls,
+    verifying thread-safe error/empty-result semantics with zero unhandled exceptions.
+  - **Group C (120-connection parallel stress and rapid cancellation)**: Synchronizes worker
+    threads with `threading.Barrier` across 120 connections under rapid cancellation and
+    verifies clean bounded teardown via `adaptive_thread_join`.
+
+```bash
+make test WORKERS=1 PYTEST_ARGS="tests/test_nested_cancellation_concurrency_stress.py"
+```
+
 ### Usage and API
 
 The service is injectable and does not require Qt:
