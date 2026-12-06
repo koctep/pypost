@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import logging
 import time
-from hashlib import sha256
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+from types import MappingProxyType
 from typing import Dict, List, Optional, Tuple, cast
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
@@ -48,6 +50,68 @@ from pypost.models.library_manager import (
 )
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_CANCEL_TIMEOUT_MS: int = 1000
+
+
+def _validate_non_negative_int(value: object, label: str) -> int:
+    """Validate that *value* is a non-negative ``int`` (excluding ``bool``)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} must be a non-negative int, got {value!r}")
+    return value
+
+
+def _validate_optional_int_timeout(timeout_ms: int | None) -> None:
+    """Validate that *timeout_ms* is either ``None`` or an ``int`` (excluding ``bool``)."""
+    if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)):
+        raise ValueError(f"timeout_ms must be an int or None, got {timeout_ms!r}")
+
+
+@dataclass(frozen=True)
+class LibraryPresenterSettings:
+    """Configuration for LibraryPresenter cancellation and teardown grace periods."""
+
+    cancel_timeout_ms: int = DEFAULT_CANCEL_TIMEOUT_MS
+    operation_cancel_timeouts_ms: Mapping[str, int] = dataclass_field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        _validate_non_negative_int(self.cancel_timeout_ms, "cancel_timeout_ms")
+        if not isinstance(self.operation_cancel_timeouts_ms, Mapping):
+            raise ValueError(
+                "operation_cancel_timeouts_ms must be a mapping of operation name to int"
+            )
+        validated: Dict[str, int] = {}
+        for op, ms in self.operation_cancel_timeouts_ms.items():
+            if not isinstance(op, str) or not op.strip():
+                raise ValueError(
+                    f"operation_cancel_timeouts_ms keys must be non-empty strings, got {op!r}"
+                )
+            validated[op] = _validate_non_negative_int(
+                ms, f"cancel timeout for operation {op!r}"
+            )
+        object.__setattr__(
+            self,
+            "operation_cancel_timeouts_ms",
+            MappingProxyType(validated),
+        )
+
+    def resolve_cancel_timeout_ms(
+        self,
+        operation: str,
+        timeout_ms: int | None = None,
+    ) -> int:
+        """Resolve the cancellation grace period in milliseconds for an operation.
+
+        Precedence: explicit ``timeout_ms`` > per-operation override >
+        ``cancel_timeout_ms``.
+        """
+        _validate_optional_int_timeout(timeout_ms)
+        if timeout_ms is not None:
+            return timeout_ms
+        if operation in self.operation_cancel_timeouts_ms:
+            return self.operation_cancel_timeouts_ms[operation]
+        return self.cancel_timeout_ms
+
 
 ERROR_MESSAGES: Dict[GitDiagnosticErrorCode, Tuple[str, str]] = {
     GitDiagnosticErrorCode.AUTH_FAILED: (
@@ -122,6 +186,7 @@ class LibraryPresenter(QObject):
         connection_store: Optional[LibraryConnectionStore] = None,
         metrics: MetricsTrackerProtocol | None = None,
         clock: Optional[Callable[[], datetime]] = None,
+        settings: Optional[LibraryPresenterSettings] = None,
     ) -> None:
         """Initialize LibraryPresenter.
 
@@ -129,8 +194,15 @@ class LibraryPresenter(QObject):
             service: Optional GitLibraryService instance.
             overlay_manager: Optional LocalOverlayManager instance.
             parent: Optional Qt parent object.
+            connection_store: Optional LibraryConnectionStore instance.
+            metrics: Optional metrics tracker.
+            clock: Optional UTC clock callable.
+            settings: Optional cancellation and teardown grace-period settings.
         """
         super().__init__(parent)
+        self._settings: LibraryPresenterSettings = (
+            settings if settings is not None else LibraryPresenterSettings()
+        )
         if service is None:
             self.manager_service: Optional[LibraryManagerService] = LibraryManagerService(
                 overlay_manager=overlay_manager,
@@ -165,6 +237,11 @@ class LibraryPresenter(QObject):
         self._workers: Dict[tuple[str, str], LibraryOperationWorker] = {}
         self._status_cache: Dict[str, object] = {}
         self._torn_down: bool = False
+
+    @property
+    def settings(self) -> LibraryPresenterSettings:
+        """Return the presenter's cancellation and teardown settings."""
+        return self._settings
 
     @property
     def is_torn_down(self) -> bool:
@@ -926,18 +1003,22 @@ class LibraryPresenter(QObject):
             return True
         return False
 
-    def cancel_all_operations(self, timeout_ms: int = 1000) -> bool:
+    def cancel_all_operations(self, timeout_ms: int | None = None) -> bool:
         """Request cooperative cancellation for all active background operations.
 
         Args:
-            timeout_ms: Maximum total time in milliseconds to wait for active workers
-                to terminate. If timeout_ms <= 0, cancellation is requested asynchronously
-                without waiting.
+            timeout_ms: Optional explicit maximum time in milliseconds to wait for
+                active workers to terminate. When None, resolves per-operation grace
+                periods from ``self.settings``. If the resolved timeout is <= 0,
+                cancellation is requested asynchronously without waiting.
 
         Returns:
-            True if all workers terminated cleanly within timeout_ms (or if no workers
-            were active); False if any worker was still running when the timeout elapsed.
+            True if all workers terminated cleanly within their grace periods (or if
+            no workers were active); False if any worker was still running when its
+            grace period elapsed.
         """
+        _validate_optional_int_timeout(timeout_ms)
+
         running_workers = [
             (key, worker)
             for key, worker in list(self._workers.items())
@@ -946,55 +1027,77 @@ class LibraryPresenter(QObject):
         if not running_workers:
             return True
 
+        worker_timeouts: list[tuple[str, str, LibraryOperationWorker, int]] = []
         for (lib_id, op), worker in running_workers:
+            resolved_ms = self._settings.resolve_cancel_timeout_ms(op, timeout_ms=timeout_ms)
+            worker_timeouts.append((lib_id, op, worker, resolved_ms))
             worker.cancel()
             safe_id = self._safe_operation_id(lib_id)
             logger.info(
-                "library_presenter_operation_cancelling library_id=%s operation=%s",
+                "library_presenter_operation_cancelling library_id=%s operation=%s timeout_ms=%d",
                 safe_id,
                 op,
+                resolved_ms,
             )
 
-        if timeout_ms <= 0:
-            return all(not worker.isRunning() for _, worker in running_workers)
-
-        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        cancel_started = time.monotonic()
         all_joined = True
-        for _, worker in running_workers:
+        waited = False
+        for lib_id, op, worker, resolved_ms in worker_timeouts:
+            if resolved_ms <= 0:
+                if worker.isRunning():
+                    all_joined = False
+                continue
+            waited = True
+            deadline = cancel_started + (resolved_ms / 1000.0)
             remaining = max(0.0, deadline - time.monotonic())
             if not adaptive_thread_join(worker, timeout=remaining):
                 all_joined = False
+                safe_id = self._safe_operation_id(lib_id)
+                logger.warning(
+                    "library_presenter_operation_cancel_timeout "
+                    "library_id=%s operation=%s timeout_ms=%d",
+                    safe_id,
+                    op,
+                    resolved_ms,
+                )
 
-        app = QCoreApplication.instance()
-        if app is not None:
-            app.processEvents()
+        if waited:
+            app = QCoreApplication.instance()
+            if app is not None:
+                app.processEvents()
 
         return all_joined
 
-    def teardown(self, timeout_ms: int = 1000) -> None:
+    def teardown(self, timeout_ms: int | None = None) -> None:
         """Tear down presenter, cancelling all background workers and releasing admission state.
 
         Idempotent: safe to invoke multiple times without error.
 
         Args:
-            timeout_ms: Maximum milliseconds to wait for in-flight workers to exit.
+            timeout_ms: Optional explicit maximum milliseconds to wait for in-flight
+                workers to exit. When None, uses ``self.settings``.
         """
+        _validate_optional_int_timeout(timeout_ms)
         if self._torn_down:
             return
         self._torn_down = True
+        effective_timeout_ms = (
+            timeout_ms if timeout_ms is not None else self._settings.cancel_timeout_ms
+        )
         logger.info(
             "library_presenter_teardown_started timeout_ms=%d active_ops=%d",
-            timeout_ms,
+            effective_timeout_ms,
             len(self._active_operations),
         )
-        self.cancel_all_operations(timeout_ms=timeout_ms)
+        all_joined = self.cancel_all_operations(timeout_ms=timeout_ms)
         for lib_id, op in list(self._active_operations):
             self.operation_state_changed.emit(lib_id, op, False)
         self._active_operations.clear()
         self._workers.clear()
-        logger.info("library_presenter_teardown_completed")
+        logger.info("library_presenter_teardown_completed all_joined=%s", all_joined)
 
-    def close(self, timeout_ms: int = 1000) -> None:
+    def close(self, timeout_ms: int | None = None) -> None:
         """Convenience alias for teardown."""
         self.teardown(timeout_ms=timeout_ms)
 

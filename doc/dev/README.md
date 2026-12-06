@@ -69,6 +69,7 @@ conventions.
 1. [Collection-Scoped Variables, Standalone MCP Servers, and Workspace Import (PYPOST-1407–1412)](collection_scoped_variables.md)
 1. [Reusable Collection Integration Test Harness (PYPOST-1417)](collection_integration_harness.md)
 1. [Git Library Service, Hybrid Authentication, and Clone Cancellation (PYPOST-1222 / PYPOST-1529)](git_library_service.md)
+1. [Library Manager UI & Two-Way Git Flow (PYPOST-1223 / PYPOST-1497 / PYPOST-1527)](library_manager_ui.md)
 1. [Shared JSON Export Root Policy (PYPOST-1010)](json_export_root.md)
 1. [WebSocket Connection Profile Model, Persistence, and Interchange (PYPOST-1128)](websocket_persistence_and_interchange.md)
 1. [Collection Tree Actions](collection_tree_actions.md)

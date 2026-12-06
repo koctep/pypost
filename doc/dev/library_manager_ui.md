@@ -12,7 +12,9 @@ committing, and pushing collection libraries directly from the PyPost applicatio
 extends this flow with durable connection records, local-directory registration, source-aware
 lifecycle actions, stale status handling, and a manageable model/view list. PYPOST-1497 adds
 cooperative worker cancellation, dialog close-path lifecycle teardown, and stale result
-suppression to ensure clean dialog disposal without orphaned background processes.
+suppression to ensure clean dialog disposal without orphaned background processes. PYPOST-1527 adds
+`LibraryPresenterSettings` for configurable default and per-operation cancellation/teardown join
+grace periods.
 
 ### Core Capabilities
 
@@ -134,20 +136,28 @@ str]]`. When an operation is cancelled or the presenter is torn down:
   interruption via `requestInterruption()`, and invalidates its `CancellationToken`. Emits
   an `INFO` log `library_presenter_operation_cancelling`. Returns `True` if active and
   cancelled, `False` otherwise.
-- **Bulk Cancellation (`cancel_all_operations(timeout_ms: int = 1000) -> bool`)**:
-  Iterates all running workers and requests cooperative cancellation on each. If `timeout_ms > 0`,
-  waits for workers to terminate using `adaptive_thread_join` within the bounded deadline.
-  Returns `True` if all workers terminated cleanly within `timeout_ms`, `False` if any worker
-  remained running after timeout expiration.
-- **Presenter Teardown (`teardown(timeout_ms: int = 1000) -> None`)**:
+- **Bulk Cancellation (`cancel_all_operations(timeout_ms: int | None = None) -> bool`)**:
+  Iterates all running workers, resolves each worker's grace period via
+  `self._settings.resolve_cancel_timeout_ms(op, timeout_ms=timeout_ms)`, and calls `worker.cancel()`
+  on every running worker before waiting. Workers with `resolved_ms <= 0` are cancelled
+  asynchronously without blocking. Workers with `resolved_ms > 0` are joined via
+  `adaptive_thread_join` against per-operation deadlines anchored to a shared
+  `cancel_started = time.monotonic()` timestamp (`cancel_started + resolved_ms / 1000.0`), bounding
+  total wait to `max(resolved_ms)` rather than `sum(resolved_ms)`. Returns `True` if all workers
+  terminated cleanly within their grace periods (or if no workers were running), `False` if any
+  worker remained running after its grace period elapsed.
+- **Presenter Teardown (`teardown(timeout_ms: int | None = None) -> None`)**:
   Idempotently disposes the presenter (guarded by `self._torn_down`). Emits `INFO` log
-  `library_presenter_teardown_started timeout_ms=... active_ops=...`. Invokes
-  `cancel_all_operations(timeout_ms=timeout_ms)`, notifies views by emitting
+  `library_presenter_teardown_started timeout_ms=... active_ops=...` using `timeout_ms` when
+  provided or `self._settings.cancel_timeout_ms` when `None`. Invokes
+  `all_joined = self.cancel_all_operations(timeout_ms=timeout_ms)`, notifies views by emitting
   `operation_state_changed(lib_id, op, False)` for remaining operations, clears
   `_active_operations` and `_workers`, and emits `INFO` log
-  `library_presenter_teardown_completed`.
-- **Convenience Alias (`close(timeout_ms: int = 1000) -> None`)**:
-  Delegates directly to `teardown(timeout_ms)`.
+  `library_presenter_teardown_completed all_joined=...`.
+- **Convenience Alias (`close(timeout_ms: int | None = None) -> None`)**:
+  Delegates directly to `teardown(timeout_ms=timeout_ms)`.
+- **Settings Property (`settings -> LibraryPresenterSettings`)**:
+  Read-only property exposing the presenter's immutable cancellation grace-period configuration.
 - **Lifecycle Property (`is_torn_down -> bool`)**:
   Read-only boolean property indicating whether `teardown()` has executed.
 
@@ -195,10 +205,16 @@ The presenter emits structured `INFO`, `WARNING`, and `ERROR` events. Context is
 - `library_operation_blocked library_id=%s operation=%s`: operation blocked by safety guard.
 - `library_operation_rejected library_id=%s operation=%s`: concurrent operation rejected.
 - `library_operation_failed library_id=%s operation=%s error_type=%s`: operation failed.
-- `library_presenter_operation_cancelling library_id=%s operation=%s`: cancellation requested.
-- `library_presenter_operation_cancelled library_id=%s operation=%s`: cooperative abort completed.
-- `library_presenter_teardown_started timeout_ms=%d active_ops=%d`: presenter teardown begun.
-- `library_presenter_teardown_completed`: presenter teardown and collection cleanup completed.
+- `library_presenter_operation_cancelling library_id=%s operation=%s timeout_ms=%d` (`INFO`):
+  cancellation requested with the resolved per-operation grace period.
+- `library_presenter_operation_cancel_timeout library_id=%s operation=%s timeout_ms=%d` (`WARNING`):
+  a worker with `resolved_ms > 0` did not exit before its grace period expired.
+- `library_presenter_operation_cancelled library_id=%s operation=%s` (`INFO`):
+  cooperative abort completed.
+- `library_presenter_teardown_started timeout_ms=%d active_ops=%d` (`INFO`):
+  presenter teardown begun (logs explicit `timeout_ms` or `settings.cancel_timeout_ms`).
+- `library_presenter_teardown_completed all_joined=%s` (`INFO`):
+  presenter teardown and collection cleanup completed, reporting whether all workers joined.
 
 ### Metrics Tracking
 
@@ -238,9 +254,10 @@ or delete dialog before submission leaves the connection record and local files 
   - `delete_library_async(library_id: str, confirmed: bool) -> bool`
 - **Cancellation & Lifecycle**:
   - `cancel_operation(library_id: str, operation: str) -> bool`
-  - `cancel_all_operations(timeout_ms: int = 1000) -> bool`
-  - `teardown(timeout_ms: int = 1000) -> None`
-  - `close(timeout_ms: int = 1000) -> None`
+  - `cancel_all_operations(timeout_ms: int | None = None) -> bool`
+  - `teardown(timeout_ms: int | None = None) -> None`
+  - `close(timeout_ms: int | None = None) -> None`
+  - `settings -> LibraryPresenterSettings`
   - `is_torn_down -> bool`
 
 Keep service calls behind `LibraryManagerService` when adding a new manager action so
@@ -256,6 +273,34 @@ registered directories continue to use path-aware Git methods.
 a single non-empty path component; absolute and traversal IDs are rejected before Git runs. The
 application passes its configured metrics manager into the Library Manager presenter; isolated
 tests may use the no-op metrics implementation.
+
+### Presenter Cancellation Grace Periods (`LibraryPresenterSettings`)
+
+`LibraryPresenterSettings` (`pypost.ui.presenters.library_presenter`) is an immutable
+`@dataclass(frozen=True)` value object injected into `LibraryPresenter(..., settings=...)`
+(defaulting to `LibraryPresenterSettings()`):
+
+- **`DEFAULT_CANCEL_TIMEOUT_MS = 1000`**: Built-in fallback grace period in milliseconds.
+- **`cancel_timeout_ms: int = DEFAULT_CANCEL_TIMEOUT_MS`**: Default join grace period applied
+  when no explicit `timeout_ms` or per-operation override is supplied.
+- **`operation_cancel_timeouts_ms: Mapping[str, int]`**: Optional per-operation overrides (for
+  example `{"clone": 2500, "refresh": 0}`), defensively wrapped in `types.MappingProxyType`.
+
+**Precedence (`resolve_cancel_timeout_ms(operation, timeout_ms=None)`)**:
+
+1. Explicit caller `timeout_ms` (when `timeout_ms is not None`; values `<= 0` cancel
+   asynchronously without waiting).
+2. Per-operation override (`operation_cancel_timeouts_ms[operation]`).
+3. Configured presenter default (`cancel_timeout_ms`).
+4. Built-in fallback (`DEFAULT_CANCEL_TIMEOUT_MS`, 1000 ms).
+
+**Validation**:
+
+- `cancel_timeout_ms` and values in `operation_cancel_timeouts_ms` must be non-negative `int`s
+  (excluding `bool`); invalid types or negative values raise `ValueError`.
+- Keys in `operation_cancel_timeouts_ms` must be non-empty strings.
+- Call-time `timeout_ms` in `cancel_all_operations`, `teardown`, and `close` must be `None` or
+  an `int` (excluding `bool`); `<= 0` is permitted at call time for non-blocking cancellation.
 
 ---
 
@@ -302,6 +347,10 @@ tests may use the no-op metrics implementation.
 
 ## Testing & Verification
 
+- `tests/test_pypost_1527_cancel_grace_period_repro.py`: PYPOST-1527 coverage for
+  `LibraryPresenterSettings` validation and precedence, per-operation and default grace periods,
+  explicit `timeout_ms` overrides, zero-ms async cancellation, concurrent multi-operation
+  deadlines, `teardown`/`close` integration, and timeout warning logs.
 - `tests/test_library_presenter_cancel_repro.py`: Comprehensive PYPOST-1497 test suite verifying
   presenter cooperative cancellation (`cancel_operation`, `cancel_all_operations`), teardown
   lifecycle (`teardown`, `close`), admission release, signal emissions (`operation_cancelled`,
