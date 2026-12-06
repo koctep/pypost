@@ -542,18 +542,22 @@ class LibraryCollectionImportService:
                 "library_collection_find_connection_lookup library_id=%s",
                 stable_id,
             )
+            get_connection = getattr(self.library_manager, "get_connection", None)
+            if callable(get_connection):
+                matched = call_with_cancellation_token(
+                    get_connection,
+                    stable_id,
+                    cancellation_token=cancellation_token,
+                )
+                if cancellation_token is not None:
+                    cancellation_token.throw_if_cancellation_requested()
+                if isinstance(matched, LibraryConnectionRecord):
+                    return matched
+                if matched is None:
+                    return None
             for record in self._connections(cancellation_token=cancellation_token):
                 if record.stable_id == stable_id:
                     return record
-            matched = call_with_cancellation_token(
-                self.library_manager.get_connection,
-                stable_id,
-                cancellation_token=cancellation_token,
-            )
-            if cancellation_token is not None:
-                cancellation_token.throw_if_cancellation_requested()
-            if isinstance(matched, LibraryConnectionRecord):
-                return matched
             return None
         except OperationCancelledError:
             logger.debug(

@@ -247,6 +247,24 @@ collaborator annotations and `getattr` lookups with a structural `typing.Protoco
   `library_manager: LibraryManagerProtocol | None = None`.
 - **Contract test**: Verified in `tests/test_library_manager_protocol_repro.py`.
 
+### Single-pass connection lookup and disconnection error contract (PYPOST-1519)
+
+**PYPOST-1519** eliminates redundant connection-store traversals in
+`LibraryCollectionImportService._find_connection()` and standardizes concurrent disconnection
+handling in `LibraryManagerService.read_collection()`:
+
+- **Single-pass `_find_connection` (`pypost/core/library_collection_import.py`)**: Queries
+  `library_manager.get_connection` first via `call_with_cancellation_token`. When
+  `get_connection` returns a `LibraryConnectionRecord` or `None`, `_find_connection` returns
+  immediately in a single store traversal. If `get_connection` is absent or returns a
+  non-record sentinel (such as an unconfigured `MagicMock` in partial test doubles), it falls
+  back to scanning `self._connections(cancellation_token=cancellation_token)`.
+- **Standardized `read_collection` error (`pypost/core/library_manager_service.py`)**: Replaces
+  the bare `assert record is not None` with
+  `ValueError("library_invalid: selected library is no longer connected")`, matching
+  `read_manifest` and `list_manifest_collections` and remaining active under `python -O`.
+- **Contract test**: Verified in `tests/test_pypost_1519_failing_repro.py`.
+
 ### Usage and API
 
 The service is injectable and does not require Qt:
