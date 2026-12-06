@@ -911,6 +911,11 @@ Automated test coverage is maintained in:
   - **Centralized Teardown on Dialog Actions**: Validates adaptive worker cancellation and teardown during `reject()`, `closeEvent()`, and `accept()`.
   - **Worker Replacement on Collection Switch**: Asserts superseded fetch workers are cooperatively cancelled and adaptively joined when users change collection selection.
   - **Bounded Timeout and Diagnostic Logging**: Validates that stuck workers time out gracefully at the 1.0s boundary and emit structured warning diagnostics.
+- `tests/test_qthread_lifecycle_integration.py` (PYPOST-1522):
+  - **Real `QThread` Subclass & `moveToThread` Lifecycle**: Exercises genuine `PySide6.QtCore.QThread` subclassing and `QObject.moveToThread()` execution with `requestInterruption()`, `quit()`, and `wait()` using `threading.Event` barriers without duck-typed thread doubles.
+  - **`adaptive_thread_join` & `AdaptiveJoinPolicy`**: Verifies cooperative `CancellationTokenSource` fast exit, progressive backoff on slow drain, deadline timeout warning diagnostics with `objectName()`, and not-started / already-finished `QThread` states.
+  - **Native Qt Event-Loop Signal Delivery & Stale Signal Suppression**: Validates cross-thread `Signal` delivery via `process_until` and suppression of stale completion/failure signals when `ManifestDiscoveryWorker` or `CollectionFetchWorker` is cancelled mid-flight.
+  - **Dialog & Worker Teardown**: Verifies `ImportCollectionVariablesDialog` cancellation and `reject()` teardown with real `QThread` workers and `dispose_qt_root`.
 - `tests/test_forward_cancellation_nested_helpers_repro.py` (PYPOST-1452):
   - **Nested Cancellation in LibraryManagerService**: Asserts `get_connection`, `read_manifest`,
     `list_manifest_collections`, and `read_collection` forward tokens and abort before store

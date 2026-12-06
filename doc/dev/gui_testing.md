@@ -314,6 +314,11 @@ Modules that use the shared helper (PYPOST-827 / PYPOST-828 / PYPOST-877):
 - `tests/test_env_presenter.py` — `usefixtures("qapp")` (PYPOST-886); async-load
   encryption refresh wait and hang-exit proof use shared `process_until`
   (PYPOST-877)
+- `tests/test_qthread_lifecycle_integration.py` — `qapp` parameter (PYPOST-1522);
+  native `QThread` subclass/`moveToThread` lifecycle, `adaptive_thread_join`/
+  `AdaptiveJoinPolicy`, native Qt event-loop signal delivery, stale signal
+  suppression, and `ManifestDiscoveryWorker`/`CollectionFetchWorker`/
+  `ImportCollectionVariablesDialog` teardown with `dispose_qt_root`
 
 H3 worker-lifecycle canary (PYPOST-829): `tests/test_storage_gateway_h3_stress.py`
 (≥200 rapid cycles + GC per gateway; free functions + `qapp`, PYPOST-885).
@@ -537,3 +542,8 @@ Engine DI examples: [websocket_session_engine.md](websocket_session_engine.md) �
 - [PYPOST-1442](https://pypost.atlassian.net/browse/PYPOST-1442) —
   tab/presenter bound-slot lifetime, `removeTab` `deleteLater()`, `ResponseMaskController`
   `shiboken6.isValid` guards, and `QT_ROOT_AUDIT_PREFIXES` root auditing
+- [PYPOST-1522](https://pypost.atlassian.net/browse/PYPOST-1522) —
+  native `PySide6` `QThread` integration and lifecycle test suite
+  (`tests/test_qthread_lifecycle_integration.py`) covering `QThread`
+  subclass/`moveToThread`, `adaptive_thread_join`/`AdaptiveJoinPolicy`, native Qt
+  event-loop signal delivery, stale signal suppression, and worker/dialog teardown
