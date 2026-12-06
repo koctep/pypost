@@ -202,7 +202,8 @@ class LibraryManagerService:
         if cancellation_token is not None:
             cancellation_token.throw_if_cancellation_requested()
         record = self.get_connection(stable_id, cancellation_token=cancellation_token)
-        assert record is not None
+        if record is None:
+            raise ValueError("library_invalid: selected library is no longer connected")
         return read_collection_file(self.resolve_path(record) / relative_path)
 
     def inspect(self, record: LibraryConnectionRecord) -> LibraryStatusSnapshot:
