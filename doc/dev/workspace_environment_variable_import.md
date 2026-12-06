@@ -522,21 +522,22 @@ interfaces, rigid joins created unnecessary UI freezing or risked unhandled attr
 
 **PYPOST-1453** centralizes worker cancellation and teardown using adaptive polling joins:
 
-1. **Polymorphic Thread Duck-Typing in `adaptive_thread_join` (`pypost/core/cancellation.py`)**:
-   - `adaptive_thread_join` accepts polymorphic thread objects, seamlessly supporting both
-     standard library `threading.Thread` instances (using `is_alive()` and `join(timeout=...)`)
-     and PySide6 `QThread` instances (or test doubles implementing `isRunning()` / `is_running()`
-     or inverted `isFinished()`, and `wait(msecs)`).
-   - Private helpers `_is_thread_alive(thread)` and `_slice_join(thread, slice_timeout)` abstract
-     lifecycle queries and slice timeouts, automatically converting fractional seconds into
-     integer milliseconds when calling Qt `wait(msecs)`.
+1. **Polymorphic Thread Typing & Duck-Typing in `adaptive_thread_join` (`pypost/core/cancellation.py`)**:
+   - `adaptive_thread_join(thread: SupportsWaitOrJoin | None, ...)` accepts polymorphic thread
+     objects typed via `@runtime_checkable` structural protocols exported from
+     `pypost.core.cancellation` (PYPOST-1521): `SupportsJoin` (`is_alive()`, `join(timeout=...)`)
+     for `threading.Thread`-like workers, `SupportsWait` (`isRunning()`, `wait(msecs, /)`) for
+     PySide6 `QThread`-like workers, and `SupportsWaitOrJoin` (`SupportsJoin | SupportsWait`).
+   - Private helpers `_is_thread_alive(thread)` and `_slice_join(thread, slice_timeout)` also
+     handle test doubles implementing `is_running()` or inverted `isFinished()`, and automatically
+     convert fractional seconds into integer milliseconds when calling Qt `wait(msecs)`.
    - `_resolve_thread_name(thread, thread_name)` resolves human-readable thread identifiers
      from explicit overrides, `thread.name`, `thread.objectName()`, or `type(thread).__name__`.
 
 2. **Centralized Worker Teardown in `ImportCollectionVariablesDialog`**:
-   - `_cancel_and_join_worker(worker, name="Worker", timeout=1.0)`: Central helper that signals
-     worker cancellation (`worker.cancel()`, `requestInterruption()`) and executes
-     `adaptive_thread_join(worker, timeout=timeout, thread_name=name)`.
+   - `_cancel_and_join_worker(self, worker: SupportsWaitOrJoin | None, name: str = "Worker", timeout: float = 1.0) -> bool`:
+     Central helper that signals worker cancellation (`worker.cancel()`) and executes
+     `adaptive_thread_join(worker, timeout=timeout, thread_name=resolved_name)`.
    - `_cancel_discovery_worker(timeout=1.0)`: Clears and adaptively joins `_active_discovery_worker`.
    - `_cancel_fetch_worker(timeout=1.0)`: Clears and adaptively joins `_active_fetch_worker`.
    - Replaced all hardcoded `wait(1000)` calls across `reject()`, `closeEvent()`, and `accept()`
