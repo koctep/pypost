@@ -47,7 +47,7 @@ conventions.
 1. [Architecture and Package Boundary Audit (PYPOST-684 / PYPOST-1613)](architecture_audit.md)
 1. [SOLID and Maintainability Audit](solid_audit.md)
 1. [Security and Secrets Handling Audit (PYPOST-685 / PYPOST-1614)](security_audit.md)
-1. [Test Coverage and Quality Audit (PYPOST-686)](test_audit.md)
+1. [Test Coverage and Quality Audit (PYPOST-686 / PYPOST-1615)](test_audit.md)
 1. [Code Quality and Maintainability Audit (PYPOST-687)](maintainability_audit.md)
 1. [Logging Event Naming Convention (PYPOST-747)](logging.md)
 1. [Observability and Logging Audit (PYPOST-688)](observability_audit.md)
