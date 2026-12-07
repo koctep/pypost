@@ -50,7 +50,7 @@ conventions.
 1. [Test Coverage and Quality Audit (PYPOST-686 / PYPOST-1615)](test_audit.md)
 1. [Code Quality and Maintainability Audit (PYPOST-687 / PYPOST-1616)](maintainability_audit.md)
 1. [Logging Event Naming Convention (PYPOST-747)](logging.md)
-1. [Observability and Logging Audit (PYPOST-688)](observability_audit.md)
+1. [Observability and Logging Audit (PYPOST-688 / PYPOST-1617)](observability_audit.md)
 1. [Prometheus Monitoring](../prometheus_monitoring.md)
 1. [Performance and Scalability Audit (PYPOST-689)](performance_audit.md)
 1. [Documentation and ADR Alignment Audit (PYPOST-690)](documentation_audit.md)
