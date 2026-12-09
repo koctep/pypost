@@ -54,7 +54,7 @@ conventions.
 1. [Prometheus Monitoring](../prometheus_monitoring.md)
 1. [Performance and Scalability Audit (PYPOST-689 / PYPOST-1618)](performance_audit.md)
 1. [Documentation and ADR Alignment Audit (PYPOST-690 / PYPOST-1619)](documentation_audit.md)
-1. [Dependencies and Supply Chain Audit (PYPOST-691)](dependencies_audit.md)
+1. [Dependencies and Supply Chain Audit (PYPOST-691 / PYPOST-1620)](dependencies_audit.md)
 1. [Licensing and Distribution — PySide6 LGPL (PYPOST-786)](licensing.md)
 
 ### Collections and environments
