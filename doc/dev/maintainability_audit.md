@@ -58,7 +58,7 @@ All items below are open. Nothing in this table has been remediated yet.
 | --- | --- | --- | --- | --- |
 | `TD-1` | [PYPOST-1646](https://pypost.atlassian.net/browse/PYPOST-1646) | High | `F-P1-001`, `F-P1-004` | Unsafe `QThread` wrapper disposal and post-close callback races in UI owners; `HistoryPanel` / `HistoryManager` teardown fencing (`TD-1256-04`) |
 | `TD-2` | [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) | High | `F-P1-002` | Process kills, sync I/O, and Qt `emit(...)` held under locks in `McpProcessSupervisor`, `MCPServerRegistry`, `EnvPresenter` |
-| `TD-3` | [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648) | High | `F-P1-003` | Decompose extreme-complexity functions (`LibraryVariableResolver.resolve` `CC=79`, `_monitor_loop` `CC=65` / `ND=10`, `worker_main`) |
+| `TD-3` | [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648) | High | `F-P1-003` | Decompose extreme-complexity functions (`LibraryVariableResolver.resolve` `CC=79`, `_monitor_loop` `CC=65` / `ND=10`, `worker_main`). Decomposed by [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) into `PYPOST-1717`–`PYPOST-1724`, see [Complexity Hotspots](#complexity-hotspots) |
 | `TD-4` | [PYPOST-1649](https://pypost.atlassian.net/browse/PYPOST-1649) | High | `F-P1-004` | Route timed-out joins through `adaptive_thread_join` / `ZombieThreadRegistry`; raise `CancellationToken` adoption |
 | `TD-5` | [PYPOST-1650](https://pypost.atlassian.net/browse/PYPOST-1650) | Medium | `F-P2-001` | Burn down the `23` `pypost/core/` `mypy` errors; honest `\| None` returns in `tabs_presenter.py` |
 | `TD-6` | [PYPOST-1651](https://pypost.atlassian.net/browse/PYPOST-1651) | Medium | `F-P2-001`, `F-P3-003` | Burn down the `152` `pypost/ui/` `mypy` errors; split or rename `mixins.py` |
@@ -190,7 +190,27 @@ Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting de
 | `core/mcp_server_registry.py` `MCPServerRegistry.reconcile_references` | 169 | 40 | 4 |
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
-PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
+planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
+into eight Debt children in sprint 2133 (`31` SP). All eight are open. Scope, acceptance
+criteria, and dependencies are in the
+[decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
+
+1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
+   for `CC` / `ND`, first. In parallel,
+   [PYPOST-1723](https://pypost.atlassian.net/browse/PYPOST-1723) adds characterization tests
+   for `_monitor_loop` (tests only); it should land before PYPOST-1647 starts.
+2. One child per function, in this order:
+   [PYPOST-1718](https://pypost.atlassian.net/browse/PYPOST-1718) `resolve`,
+   [PYPOST-1719](https://pypost.atlassian.net/browse/PYPOST-1719) `_on_ssl_errors`,
+   [PYPOST-1720](https://pypost.atlassian.net/browse/PYPOST-1720) `worker_main`,
+   [PYPOST-1721](https://pypost.atlassian.net/browse/PYPOST-1721) `reconcile_references`,
+   [PYPOST-1722](https://pypost.atlassian.net/browse/PYPOST-1722) `_McpServerEditor.__init__`.
+3. [PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724): `_monitor_loop`
+   decomposition. It starts only after
+   [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) (`TD-2`) and PYPOST-1723 are
+   Done.
+
+The PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
 now 81 LOC.
 
 PYPOST-687 hotspots (2026-06-12), kept for reference:
