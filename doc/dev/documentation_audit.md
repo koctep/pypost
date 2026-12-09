@@ -99,7 +99,7 @@ All values as of `4727e37c` (report § 1.1).
 
 The Code Audit summaries in `doc/dev/`, their current reports, and the reports they replace.
 The second round (`PYPOST-1613`–`PYPOST-1620`) runs under epic `PYPOST-1612`. Status as of
-2026-12-08.
+2026-12-09.
 
 1. **Architecture and Package Boundary Audit:** [architecture_audit.md](architecture_audit.md)
    - Current: [PYPOST-1613 report](../../ai-tasks/PYPOST-1613/30-audit-report.md) (completed)
@@ -123,7 +123,7 @@ The second round (`PYPOST-1613`–`PYPOST-1620`) runs under epic `PYPOST-1612`. 
    - Current: [PYPOST-1619 report](../../ai-tasks/PYPOST-1619/30-audit-report.md) (this audit)
    - Baseline: [PYPOST-690 report](../../ai-tasks/PYPOST-690/30-audit-report.md)
 1. **Dependencies and Supply Chain Audit:** [dependencies_audit.md](dependencies_audit.md)
-   - Current: `PYPOST-1620` (pending; no report yet)
+   - Current: [PYPOST-1620 report](../../ai-tasks/PYPOST-1620/30-audit-report.md) (completed)
    - Baseline: [PYPOST-691 report](../../ai-tasks/PYPOST-691/30-audit-report.md)
 1. **SOLID and Maintainability Audit (legacy):** [solid_audit.md](solid_audit.md)
    - Report: [PYPOST-40 report](../../ai-tasks/PYPOST-40/30-audit-report.md)
@@ -258,6 +258,7 @@ audit-summary link convention (about `5` SP).
   and `F-P3-034` (the `PYPOST-690` figures were stated in the present tense). Both are resolved
   by this version: the hub lists `PYPOST-1613`–`PYPOST-1619` with `PYPOST-1620` pending, and the
   `PYPOST-690` figures appear only in the [historical baseline](#historical-baseline-pypost-690).
+  `PYPOST-1620` has since been completed (2026-12-09), and the hub links its report.
 
 **Suggested order:** start `TD-5`, `TD-3`, and `TD-1` together (independent High items on the
 onboarding path). `TD-2` follows `TD-1`. `TD-6` follows `TD-5` and produces the baseline that
