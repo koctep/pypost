@@ -26,21 +26,114 @@ schema = 1
 
 [functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve"]
 # PYPOST-1717 seed: measured 79 / 5 at ef032ce3; audit (PYPOST-1616) 79 / 5.
+# PYPOST-1718: lowered 79 / 5 -> 4 / 1 after per-layer helper split (base 024814c4).
 # Target: PYPOST-1718.
-cc = 79
-nd = 5
+cc = 4
+nd = 1
 
-[functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve.<locals>.is_other_collection_var"]
-# PYPOST-1717 seed: measured 9 / 2 at ef032ce3; nested def, no audit value.
-# Target: refactored with its parent (PYPOST-1718).
+[functions."pypost/core/variable_resolver.py::_CollectionScope.is_other_collection_var"]
+# PYPOST-1718: renamed from resolve.<locals>.is_other_collection_var (seed 9 / 2);
+# measured 9 / 2 (base 024814c4).
+# Target: PYPOST-1718.
 cc = 9
 nd = 2
 
-[functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve.<locals>._apply_entry"]
-# PYPOST-1717 seed: measured 7 / 3 at ef032ce3; nested def, no audit value.
-# Target: refactored with its parent (PYPOST-1718).
+[functions."pypost/core/variable_resolver.py::_LayerAccumulator.apply"]
+# PYPOST-1718: renamed from resolve.<locals>._apply_entry (seed 7 / 3);
+# measured 7 / 3 (base 024814c4).
+# Target: PYPOST-1718.
 cc = 7
 nd = 3
+
+[functions."pypost/core/variable_resolver.py::_LayerAccumulator.apply_mapping"]
+# PYPOST-1718: extracted from resolve; measured 3 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 3
+nd = 1
+
+[functions."pypost/core/variable_resolver.py::_collection_variables"]
+# PYPOST-1718: extracted from resolve; measured 4 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 4
+nd = 1
+
+[functions."pypost/core/variable_resolver.py::_own_prefixes"]
+# PYPOST-1718: extracted from resolve; measured 5 / 2 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 5
+nd = 2
+
+[functions."pypost/core/variable_resolver.py::_stem_is_own"]
+# PYPOST-1718: extracted from resolve; measured 6 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 6
+nd = 1
+
+[functions."pypost/core/variable_resolver.py::_add_stem_variants"]
+# PYPOST-1718: extracted from resolve; measured 1 / 0 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 1
+nd = 0
+
+[functions."pypost/core/variable_resolver.py::_partition_manifest_stems"]
+# PYPOST-1718: extracted from resolve; measured 7 / 2 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 7
+nd = 2
+
+[functions."pypost/core/variable_resolver.py::_build_scope"]
+# PYPOST-1718: extracted from resolve; measured 2 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 2
+nd = 1
+
+[functions."pypost/core/variable_resolver.py::_collect_schemas"]
+# PYPOST-1718: extracted from resolve; measured 6 / 3 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 6
+nd = 3
+
+[functions."pypost/core/variable_resolver.py::_apply_defaults"]
+# PYPOST-1718: extracted from resolve; measured 8 / 3 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 8
+nd = 3
+
+[functions."pypost/core/variable_resolver.py::_select_profile"]
+# PYPOST-1718: extracted from resolve; measured 3 / 0 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 3
+nd = 0
+
+[functions."pypost/core/variable_resolver.py::_apply_profile_layer"]
+# PYPOST-1718: extracted from resolve; measured 11 / 3 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 11
+nd = 3
+
+[functions."pypost/core/variable_resolver.py::_apply_overlay_layer"]
+# PYPOST-1718: extracted from resolve; measured 4 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 4
+nd = 1
+
+[functions."pypost/core/variable_resolver.py::_validate"]
+# PYPOST-1718: extracted from resolve; measured 9 / 3 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 9
+nd = 3
+
+[functions."pypost/core/variable_resolver.py::_provenance_counts"]
+# PYPOST-1718: extracted from resolve; measured 5 / 0 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 5
+nd = 0
+
+[functions."pypost/core/variable_resolver.py::_raise_if_strict"]
+# PYPOST-1718: extracted from resolve; measured 3 / 1 (base 024814c4).
+# Target: PYPOST-1718.
+cc = 3
+nd = 1
 
 [functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._monitor_loop"]
 # PYPOST-1717 seed: measured 65 / 10 at ef032ce3; audit (PYPOST-1616) 65 / 10.

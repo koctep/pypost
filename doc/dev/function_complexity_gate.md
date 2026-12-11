@@ -29,7 +29,7 @@ make check                   # lint, check-complexity, test, verify-ai-tasks
 Successful check output is a single summary line:
 
 ```text
-check-complexity: 9 entries checked, 0 violations
+check-complexity: 24 entries checked, 0 violations
 ```
 
 A failing check prints one line per violation, in sorted key order, `CC` before `ND` for the
@@ -39,10 +39,11 @@ same key, then the summary:
 pypost/x.py::A.f: CC 17 exceeds cap 14
 pypost/x.py::A.f: ND 4 exceeds cap 3
 pypost/y.py::g: not found
-check-complexity: 9 entries checked, 3 violations
+check-complexity: 24 entries checked, 3 violations
 ```
 
-The report lists every function of the module, nested defs included, in source order:
+The report lists every function of the module, nested defs included, in source order (output
+at `ef032ce3`, before PYPOST-1718 lowered `resolve` to `4 / 1`):
 
 ```text
 qualname                                                            LOC    CC    ND
@@ -118,8 +119,8 @@ A function owns its body, recursively, **except the bodies of nested `def`, `asy
   module-level and class-level code belongs to no function.
 - **Lambda rule:** a lambda has no qualname, so the nodes of its body count toward the innermost
   enclosing `def`. Moving a branch into a lambda therefore does not hide it. The four sort-key
-  lambdas in `LibraryVariableResolver.resolve` (`key=lambda k: (1 if "." in k else 0)`) add `4`,
-  which is why `resolve` measures `CC 79`, the audit value, and not `75`.
+  lambdas in `LibraryVariableResolver.resolve` (`key=lambda k: (1 if "." in k else 0)`) added
+  `4` at `ef032ce3`, which is why `resolve` measured `CC 79`, the audit value, and not `75`.
 
 Each AST node is counted in at most one function.
 
@@ -170,7 +171,7 @@ same change as the code. The `Target:` comment of each entry names the child tha
 
 | Registry key (path omitted) | Owner |
 | --- | --- |
-| `LibraryVariableResolver.resolve` and its two nested defs | PYPOST-1718 |
+| `LibraryVariableResolver.resolve` and its two nested defs | PYPOST-1718 (Done: `resolve` `4 / 1`; nested defs renamed to `_CollectionScope.is_other_collection_var` and `_LayerAccumulator.apply`) |
 | `QtWebSocketTransport._on_ssl_errors` | PYPOST-1719 |
 | `worker_main` and `worker_main.<locals>._send_ipc` | PYPOST-1720 |
 | `MCPServerRegistry.reconcile_references` | PYPOST-1721 |
@@ -191,7 +192,8 @@ Steps:
 
 A TOML key is the function's identity, so a rename is a delete plus an add: remove the old
 `[functions."…"]` table and add the new one, keeping the audit trail in its comment. For
-example, after extracting a helper from `resolve` (values illustrative):
+example, after extracting a helper from `resolve` (values illustrative; the real PYPOST-1718
+entries are in `function-complexity-caps.toml`):
 
 ```toml
 [functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve"]
