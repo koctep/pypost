@@ -6,7 +6,9 @@ PyPost enforces a strict, secure-by-default transport and certificate security p
 
 Key architectural principles include:
 - **Secure-by-Default TLS (`wss://`)**: Full X.509 certificate chain validation and strict hostname verification (`PeerVerifyMode.VerifyPeer`) are enabled by default for all secure WebSocket endpoints. Untrusted, self-signed, expired, or mismatched certificates immediately abort the handshake.
-- **Detailed Diagnostic Error Extraction**: Instead of generic "connection failed" errors, the transport captures underlying `QSslError` diagnostics—extracting subject, issuer, SHA-256 fingerprint, validity period, and descriptive error strings.
+- **Detailed Diagnostic Error Extraction**: Instead of generic "connection failed" errors, the
+  transport captures underlying `QSslError` diagnostics—extracting subject, issuer, certificate
+  fingerprint, validity period, and descriptive error strings.
 - **Ephemeral In-Memory Trust Lifecycle (D-12)**: Certificate exceptions granted by users for development/staging environments exist exclusively in volatile process memory during the active session. Exceptions are **never** persisted to disk (neither in `WebSocketConnection` models, collection JSON files, nor application settings).
 - **RFC 6761 Loopback Detection**: Local connections (`localhost`, `127.0.0.0/8`, `::1`, `*.localhost`) over unencrypted `ws://` are classified as safe loopback transports. Unencrypted connections to remote hosts trigger persistent plaintext security warnings.
 - **Elimination of Blanket `ignoreSslErrors()`**: Calling `ignoreSslErrors()` unconditionally is strictly prohibited across all production modules in `pypost/`. Insecure bypasses are handled cleanly at socket configuration time via `QSslConfiguration(PeerVerifyMode.VerifyNone)`.
@@ -204,7 +206,10 @@ class TlsCertificateError:
 - **`message`**: Human-readable error description extracted from `QSslError.errorString()`.
 - **`certificate_subject`**: Subject display name extracted from `QSslCertificate.subjectDisplayName()`.
 - **`certificate_issuer`**: Issuer display name extracted from `QSslCertificate.issuerDisplayName()`.
-- **`certificate_fingerprint`**: SHA-256 digest string (`"SHA256:..."`) formatted from `QSslCertificate.digest()`.
+- **`certificate_fingerprint`**: hex digest string labelled `"SHA256:..."`, formatted from
+  `QSslCertificate.digest()`. Known gap: `digest()` is called with its default algorithm (MD5),
+  so the label does not match the hash; tracked by
+  [PYPOST-1730](https://pypost.atlassian.net/browse/PYPOST-1730).
 - **`expiry_date`**: Expiration `datetime` from `QSslCertificate.expiryDate()`.
 
 #### `TlsDiagnosticReport`

@@ -167,6 +167,55 @@ nd = 4
 
 [functions."pypost/core/qt/websocket_transport.py::QtWebSocketTransport._on_ssl_errors"]
 # PYPOST-1717 seed: measured 19 / 6 at ef032ce3; audit (PYPOST-1616) 19 / 6.
+# PYPOST-1719: lowered 19 / 6 -> 2 / 1 after TLS parsing helper split (base c0ac2d63).
 # Target: PYPOST-1719.
-cc = 19
-nd = 6
+cc = 2
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_parse_ssl_error"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 2 / 1 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 2
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_ssl_error_message"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 1 / 0 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 1
+nd = 0
+
+[functions."pypost/core/qt/websocket_transport.py::_ssl_error_code"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 2 / 1 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 2
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_ssl_message_code"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 5 / 1 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 5
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_certificate_details"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 6 / 1 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 6
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_usable_certificate"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 3 / 1 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 3
+nd = 1
+
+[functions."pypost/core/qt/websocket_transport.py::_certificate_fingerprint"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 3 / 2 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 3
+nd = 2
+
+[functions."pypost/core/qt/websocket_transport.py::_certificate_expiry"]
+# PYPOST-1719: extracted from _on_ssl_errors; measured 3 / 2 (base c0ac2d63).
+# Target: PYPOST-1719.
+cc = 3
+nd = 2
