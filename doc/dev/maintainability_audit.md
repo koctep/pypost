@@ -179,7 +179,8 @@ See [solid_audit.md](solid_audit.md) for cap refresh procedure.
 
 ## Complexity Hotspots
 
-Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting depth `ND`):
+Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting depth `ND`). The
+table is the historical baseline; current values are in `function-complexity-caps.toml`:
 
 | Function | LOC | `CC` | `ND` |
 | --- | ---: | ---: | ---: |
@@ -189,15 +190,15 @@ Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting de
 | `ui/dialogs/mcp_servers_dialog.py` `_McpServerEditor.__init__` | 229 | 43 | 4 |
 | `core/mcp_server_registry.py` `MCPServerRegistry.reconcile_references` | 169 | 40 | 4 |
 
-These values are reproducible with `make complexity-report MODULE=<path>`, and
+These values are reproducible at `024814c4` with `make complexity-report MODULE=<path>`, and
 `make check-complexity` keeps each registered function within its cap. See
 [Function Complexity Gate](function_complexity_gate.md) for the counting rules, the registry,
 and the ratchet policy.
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
 planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
-into eight Debt children in sprint 2133 (`31` SP). All eight are open. Scope, acceptance
-criteria, and dependencies are in the
+into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 and PYPOST-1718 are Done; the
+other six are open. Scope, acceptance criteria, and dependencies are in the
 [decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
 
 1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
@@ -205,7 +206,8 @@ criteria, and dependencies are in the
    [PYPOST-1723](https://pypost.atlassian.net/browse/PYPOST-1723) adds characterization tests
    for `_monitor_loop` (tests only); it should land before PYPOST-1647 starts.
 2. One child per function, in this order:
-   [PYPOST-1718](https://pypost.atlassian.net/browse/PYPOST-1718) `resolve`,
+   [PYPOST-1718](https://pypost.atlassian.net/browse/PYPOST-1718) `resolve` (Done: measured
+   `CC 4` / `ND 1`, was `79` / `5`; its helpers are registered at `CC <= 11`, `ND <= 3`),
    [PYPOST-1719](https://pypost.atlassian.net/browse/PYPOST-1719) `_on_ssl_errors`,
    [PYPOST-1720](https://pypost.atlassian.net/browse/PYPOST-1720) `worker_main`,
    [PYPOST-1721](https://pypost.atlassian.net/browse/PYPOST-1721) `reconcile_references`,
@@ -214,6 +216,9 @@ criteria, and dependencies are in the
    decomposition. It starts only after
    [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) (`TD-2`) and PYPOST-1723 are
    Done.
+
+`LibraryVariableResolver.resolve_detailed_variables` (`CC 15` / `ND 3`) is not registered yet;
+[PYPOST-1728](https://pypost.atlassian.net/browse/PYPOST-1728) tracks it.
 
 The PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
 now 81 LOC.
