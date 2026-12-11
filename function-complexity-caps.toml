@@ -1,0 +1,79 @@
+# Per-function CC / ND caps checked by `make check-complexity` (PYPOST-1717).
+#
+# Key: "<repo path>::<qualname>" (qualname as Python's __qualname__, closures as
+# "outer.<locals>.inner"). Values: `cc` (McCabe CC cap, >= 1) and `nd` (nesting depth cap, >= 0).
+# Measure any module with `make complexity-report MODULE=<path>`.
+#
+# Ratchet policy (enforced in review; the gate checks caps, not their history):
+# - Caps only go down. A cap is never raised to make a change pass.
+# - A new entry (for example a helper extracted from a capped function) enters at
+#   cc <= 14 and nd <= 3.
+# - A refactoring child lowers the parent cap to its new measured value, registers the helpers
+#   it extracts, and renames or removes a key in the same change when a function is renamed or
+#   removed (a stale key fails the gate as "not found").
+# - Every change carries a comment: ticket, measured value, and reason.
+# Counting rules, registry policy, and the audit-mismatch policy (FR-5):
+# doc/dev/function_complexity_gate.md.
+#
+# Seed (PYPOST-1717, 2026-12-10): measured with `make complexity-report` on live code equal to
+# revision ef032ce3. All six targets equal their PYPOST-1616 audit values, so no FR-5 mismatch
+# note applies. Epic PYPOST-1648 target per function: cc < 15, nd <= 3.
+#
+# Sibling helpers (FR-6): PYPOST-1718..PYPOST-1724 were all To Do when this registry was seeded,
+# so no extracted helper exists yet and none is registered here.
+
+schema = 1
+
+[functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve"]
+# PYPOST-1717 seed: measured 79 / 5 at ef032ce3; audit (PYPOST-1616) 79 / 5.
+# Target: PYPOST-1718.
+cc = 79
+nd = 5
+
+[functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve.<locals>.is_other_collection_var"]
+# PYPOST-1717 seed: measured 9 / 2 at ef032ce3; nested def, no audit value.
+# Target: refactored with its parent (PYPOST-1718).
+cc = 9
+nd = 2
+
+[functions."pypost/core/variable_resolver.py::LibraryVariableResolver.resolve.<locals>._apply_entry"]
+# PYPOST-1717 seed: measured 7 / 3 at ef032ce3; nested def, no audit value.
+# Target: refactored with its parent (PYPOST-1718).
+cc = 7
+nd = 3
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._monitor_loop"]
+# PYPOST-1717 seed: measured 65 / 10 at ef032ce3; audit (PYPOST-1616) 65 / 10.
+# Target: PYPOST-1724 (after PYPOST-1723).
+cc = 65
+nd = 10
+
+[functions."pypost/core/mcp_worker_process.py::worker_main"]
+# PYPOST-1717 seed: measured 45 / 5 at ef032ce3; audit (PYPOST-1616) 45 / 5.
+# Target: PYPOST-1720.
+cc = 45
+nd = 5
+
+[functions."pypost/core/mcp_worker_process.py::worker_main.<locals>._send_ipc"]
+# PYPOST-1717 seed: measured 2 / 2 at ef032ce3; nested def, no audit value.
+# Target: refactored with its parent (PYPOST-1720).
+cc = 2
+nd = 2
+
+[functions."pypost/ui/dialogs/mcp_servers_dialog.py::_McpServerEditor.__init__"]
+# PYPOST-1717 seed: measured 43 / 4 at ef032ce3; audit (PYPOST-1616) 43 / 4.
+# Target: PYPOST-1722.
+cc = 43
+nd = 4
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry.reconcile_references"]
+# PYPOST-1717 seed: measured 40 / 4 at ef032ce3; audit (PYPOST-1616) 40 / 4.
+# Target: PYPOST-1721.
+cc = 40
+nd = 4
+
+[functions."pypost/core/qt/websocket_transport.py::QtWebSocketTransport._on_ssl_errors"]
+# PYPOST-1717 seed: measured 19 / 6 at ef032ce3; audit (PYPOST-1616) 19 / 6.
+# Target: PYPOST-1719.
+cc = 19
+nd = 6

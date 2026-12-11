@@ -6,7 +6,8 @@
 	check security-audit \
 	generate-mcp-fixtures check-mcp-fixtures generate-license-inventory \
 	check-license-inventory lint-docs check-docs-links check-lock-all test-gui-batch \
-	baseline-metrics check-baseline-metrics check-package-data
+	baseline-metrics check-baseline-metrics check-package-data \
+	check-complexity complexity-report
 
 .DEFAULT_GOAL := help
 
@@ -248,7 +249,13 @@ typecheck: $(VENV_MARKER) venv-test ## Optional mypy on pypost/core/, models/, a
 verify-ai-tasks: $(VENV_MARKER) ## Verify closed ai-tasks folders have required workflow artifacts
 	$(BIN)/python scripts/verify_ai_task_artifacts.py
 
-check: lint test verify-ai-tasks ## Convenience quality gate: static analysis + full test suite
+check-complexity: $(VENV_MARKER) ## Verify registered functions stay within CC / ND caps
+	$(BIN)/python scripts/check_function_complexity.py
+
+complexity-report: $(VENV_MARKER) ## Print LOC / CC / ND per function of one module (MODULE=<path>)
+	$(BIN)/python scripts/check_function_complexity.py --report "$(MODULE)"
+
+check: lint check-complexity test verify-ai-tasks ## Quality gate: lint, complexity caps, full tests
 
 security-audit: install ## Scan production dependencies for known CVEs (mirrors CI)
 	$(BIN)/pip-audit -r requirements.txt

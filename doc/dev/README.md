@@ -174,6 +174,7 @@ conventions.
 1. [Verification-Artifact Contracts (PYPOST-1077)](verification_artifact_contracts.md)
 1. [AI Task Artifacts Verification (PYPOST-816, PYPOST-1071, PYPOST-1079)](ai_task_artifacts_verification.md)
 1. [Static Type Checking (PYPOST-734, PYPOST-1007, PYPOST-1241)](static_type_checking.md)
+1. [Function Complexity Gate (PYPOST-1717)](function_complexity_gate.md)
 1. [GUI Testing](gui_testing.md)
 1. [Export UI Qt Dispose / Teardown (PYPOST-1315)](export_ui_qt_dispose.md)
 1. [Large-Batch GUI apply_theme Segfault (PYPOST-1212)](gui_batch_segfault.md)

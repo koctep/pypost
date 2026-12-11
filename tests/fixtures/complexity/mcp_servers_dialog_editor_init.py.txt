@@ -1,0 +1,233 @@
+# Frozen calibration fixture (PYPOST-1717). Do not edit.
+# Source: pypost/ui/dialogs/mcp_servers_dialog.py at revision ef032ce3, lines 458-686 (verbatim).
+# Target: _McpServerEditor.__init__; audit (PYPOST-1616) LOC 229, CC 43, ND 4.
+class _McpServerEditor:
+    def __init__(
+        self,
+        *,
+        collections: list[Collection],
+        environments: list[Environment],
+        configuration: McpServerConfiguration | None,
+        default_environment: Environment | None,
+        default_host: str,
+        default_port: int,
+        existing_configurations: Iterable[McpServerConfiguration] | None = None,
+        library_selections: list[dict[str, object]] | None = None,
+        library_service=None,
+        library_worker_factory=None,
+        builtin_view: BuiltinCollectionView | None = None,
+        create_environment: CreateEnvironment | None = None,
+        get_environments: Callable[[], Iterable[Environment]] | None = None,
+        create_collection: CreateWorkspaceCollection | None = None,
+        get_collections: Callable[[], Iterable[Collection]] | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Edit MCP server" if configuration else "Add MCP server")
+        self._id = configuration.id if configuration else str(uuid.uuid4())
+        self._enabled = configuration.enabled if configuration else False
+        self._create_environment = create_environment
+        self._get_environments = get_environments or (lambda: environments)
+        self._copy_pending = False
+        self._copy_closed = False
+        self._existing_configurations: list[McpServerConfiguration] = list(
+            existing_configurations or ()
+        )
+        self._last_port_error: str | None = None
+        self._layout = QFormLayout(self)
+        self._name = QLineEdit(configuration.name or "" if configuration else "")
+        self._host = QLineEdit(configuration.host if configuration else default_host)
+        self._port = QSpinBox()
+        self._port.setRange(MIN_MCP_PORT, MAX_MCP_PORT)
+        initial_port = (
+            configuration.port
+            if configuration is not None
+            else suggest_available_port(default_port, self._existing_configurations)
+        )
+        if configuration is None and initial_port != default_port:
+            logger.debug(
+                "mcp_server_editor_port_suggested preferred=%d suggested=%d",
+                default_port,
+                initial_port,
+            )
+        self._port.setValue(initial_port)
+
+        self._server_type = QComboBox()
+        self._server_type.addItem("Local Collection", "local")
+        self._server_type.addItem("Upstream Proxy", "proxy")
+
+        self._builtin_view = builtin_view or BuiltinCollectionView()
+        self._collection = QComboBox()
+        self._collection_source = QComboBox()
+        self._collection_source.addItem("Workspace collection", "workspace")
+        self._collection_source.addItem("Connected library", "library")
+        self._collection_source.addItem("Built-in", "builtin")
+
+        self._builtin_collection = QComboBox()
+        try:
+            entries = self._builtin_view.list_entries()
+        except Exception as exc:
+            logger.warning("Failed to load builtin collection entries: %s", exc)
+            entries = []
+        for entry in entries:
+            self._builtin_collection.addItem(f"{entry.name} (read-only)", entry)
+            idx = self._builtin_collection.count() - 1
+            self._builtin_collection.setItemData(
+                idx,
+                "This collection is shipped with PyPost and updated on application upgrade.",
+                3,  # Qt.ItemDataRole.ToolTipRole
+            )
+
+        self._library = QComboBox()
+        self._library_records: dict[str, Any] = {}
+        self._library_collection = QComboBox()
+        self._library_selections = library_selections or []
+        self._library_picker = (
+            LibraryMcpSourcePicker(
+                library_service=library_service, worker_factory=library_worker_factory
+            )
+            if library_service is not None
+            else None
+        )
+        self._library_profile = QComboBox()
+        self._library_variables = QFormLayout()
+        self._library_variable_fields: dict[str, QLineEdit] = {}
+        self._library_variable_types: dict[str, str] = {}
+        self._library_secret_names: set[str] = set()
+        self._library_overlay: dict[str, Any] = {}
+        self._library_profile_unavailable = False
+        self._library_collection_stale = False
+        self._target_library_id = configuration.library_id if configuration else None
+        self._target_collection_path = (
+            configuration.library_collection_path if configuration else None
+        )
+        self._target_collection_identity = (
+            self._selection_identity(
+                {
+                    "library_id": configuration.library_id,
+                    "manifest_id": configuration.manifest_id,
+                    "path": configuration.library_collection_path,
+                    "index": configuration.library_collection_index,
+                }
+            )
+            if configuration and configuration.library_id
+            else None
+        )
+        self._library_listing_request: int | None = None
+        self._library_manifest_request: int | None = None
+        self._last_collection_source = "workspace"
+        self._initializing = True
+        for item in self._library_selections:
+            self._library_collection.addItem(
+                str(item.get("name") or item.get("path") or "Library collection"),
+                item,
+            )
+        self._environment = QComboBox()
+        self._environments_by_id: dict[str, Environment] = {env.id: env for env in environments}
+        for collection in collections:
+            self._collection.addItem(collection.name, collection.id)
+        for environment in environments:
+            self._environment.addItem(environment.name, environment.id)
+
+        self._upstream_url = QLineEdit(
+            configuration.upstream_url or "" if configuration else ""
+        )
+        self._upstream_transport = QComboBox()
+        self._upstream_transport.addItem("Streamable HTTP", "streamable_http")
+        self._upstream_transport.addItem("Server-Sent Events (SSE)", "sse")
+
+        self._headers_table = McpServerHeadersTable(self)
+        self._headers_table.setMinimumHeight(140)
+        if configuration and configuration.headers:
+            self._headers_table.set_data(configuration.headers)
+
+        target_environment = (
+            configuration.environment_id
+            if configuration
+            else getattr(default_environment, "id", None)
+        )
+        if configuration:
+            if configuration.server_type == "proxy":
+                self._select_data(self._server_type, "proxy")
+            else:
+                self._select_data(self._server_type, "local")
+            if configuration.bundled_library:
+                self._select_data(self._collection_source, "builtin")
+                # Preselect matching entry by library_collection_path
+                for idx in range(self._builtin_collection.count()):
+                    entry_data = self._builtin_collection.itemData(idx)
+                    entry_path = getattr(entry_data, "collection_path", entry_data)
+                    if entry_path == configuration.library_collection_path:
+                        self._builtin_collection.setCurrentIndex(idx)
+                        break
+            elif configuration.library_id:
+                self._select_data(self._collection_source, "library")
+                self._select_data(self._library, configuration.library_id)
+            elif configuration.collection_id:
+                self._select_data(self._collection, configuration.collection_id)
+            if configuration.upstream_transport:
+                self._select_data(self._upstream_transport, configuration.upstream_transport)
+        if target_environment:
+            self._select_data(self._environment, target_environment)
+
+        self._environment.currentIndexChanged.connect(self._on_environment_changed)
+        self._on_environment_changed()
+
+        self._layout.addRow("Name", self._name)
+        self._layout.addRow("Host", self._host)
+        self._layout.addRow("Port", self._port)
+        self._layout.addRow("Server Type", self._server_type)
+        self._layout.addRow("Collection Source", self._collection_source)
+        self._layout.addRow("Collection", self._collection)
+        self._layout.addRow("Built-in Collection", self._builtin_collection)
+        self._layout.addRow("Connected Library", self._library)
+        self._layout.addRow("Library Collection", self._library_collection)
+        self._layout.addRow("Library Profile", self._library_profile)
+        self._layout.addRow("Library Variables", self._library_variables)
+        self._configure_variables_btn = _ConfigureVariablesButton("Configure Variables…")
+        self._configure_variables_btn.setAutoDefault(False)
+        set_widget_id(
+            self._configure_variables_btn,
+            MCP_SERVER_CONFIGURE_VARIABLES_BUTTON,
+        )
+        self._configure_variables_btn.clicked.connect(self._on_configure_variables_clicked)
+        self._layout.addRow("", self._configure_variables_btn)
+        self._layout.addRow("Upstream URL", self._upstream_url)
+        self._layout.addRow("Transport", self._upstream_transport)
+        self._layout.addRow("Custom Headers", self._headers_table)
+        self._layout.addRow("Environment", self._environment)
+        self._collection_copy = BuiltinCollectionCopy(
+            self, create_collection, get_collections or (lambda: collections)
+        )
+        self._copy_environment = QPushButton("Create editable copy of paired environment")
+        self._copy_environment.setAutoDefault(False)
+        self._copy_environment.clicked.connect(self._create_paired_environment)
+        self._layout.addRow(self._copy_environment)
+        self._builtin_collection.currentIndexChanged.connect(self._refresh_copy_action)
+        self.finished.connect(self._mark_copy_closed)
+
+        self._error = QLabel()
+        self._error.setStyleSheet("color: #b00020;")
+        self._error.setWordWrap(True)
+        self._layout.addRow(self._error)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._accept_if_complete)
+        buttons.rejected.connect(self.reject)
+        self._layout.addRow(buttons)
+
+        self._server_type.currentIndexChanged.connect(self._on_server_type_changed)
+        self._collection_source.currentIndexChanged.connect(self._on_collection_source_changed)
+        self._library.currentIndexChanged.connect(self._on_library_changed)
+        self._library_collection.currentIndexChanged.connect(self._on_library_collection_changed)
+        self._library_profile.currentIndexChanged.connect(self._on_library_profile_changed)
+        self._port.valueChanged.connect(self._on_port_changed)
+        self._on_server_type_changed()
+        self._last_collection_source = str(self._collection_source.currentData() or "workspace")
+        self._initializing = False
+        self._on_collection_source_changed()
+        if self._collection_source.currentData() == "library":
+            self._begin_library_listing()
+        self._update_configure_variables_button_state()

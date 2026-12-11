@@ -1,0 +1,173 @@
+# Frozen calibration fixture (PYPOST-1717). Do not edit.
+# Source: pypost/core/mcp_server_registry.py at revision ef032ce3, lines 720-888 (verbatim).
+# Target: MCPServerRegistry.reconcile_references; audit (PYPOST-1616) LOC 169, CC 40, ND 4.
+class MCPServerRegistry:
+    def reconcile_references(
+        self,
+        valid_collection_ids: set[str] | None = None,
+        valid_environment_ids: set[str] | None = None,
+    ) -> bool:
+        """Stop and mark only endpoints whose persisted inputs were removed.
+
+        Collection and environment presenters can no longer name a deleted
+        record, so refreshing each remaining record alone would leave an
+        endpoint serving its last copied tool or variable snapshot.  Reconcile
+        every persisted row after those source lists change instead.
+        """
+        changed = False
+        for instance_id, configuration in self._configurations.items():
+            if configuration.server_type == "proxy":
+                if valid_environment_ids is not None:
+                    env_valid = (
+                        not configuration.environment_id
+                        or configuration.environment_id in valid_environment_ids
+                    )
+                else:
+                    env = (
+                        self._environment_lookup(configuration.environment_id)
+                        if configuration.environment_id
+                        else None
+                    )
+                    env_valid = not configuration.environment_id or env is not None
+
+                if env_valid:
+                    continue
+
+                self.stop(instance_id)
+                self._set_status(
+                    instance_id,
+                    "failed",
+                    f"{instance_id} cannot run: missing environment for port "
+                    f"{configuration.port}",
+                )
+                changed = True
+                continue
+
+            # Local server
+            if configuration.bundled_library:
+                if configuration.environment_id is None:
+                    logger.debug(
+                        "mcp_registry_reconcile_standalone_bundled_server instance_id=%s "
+                        "skipping_environment_check=True",
+                        instance_id,
+                    )
+                if valid_environment_ids is not None:
+                    env_valid = (
+                        not configuration.environment_id
+                        or configuration.environment_id in valid_environment_ids
+                    )
+                else:
+                    env = (
+                        self._environment_lookup(configuration.environment_id)
+                        if configuration.environment_id
+                        else None
+                    )
+                    env_valid = not configuration.environment_id or env is not None
+
+                curated_paths = {
+                    entry.collection_path for entry in self._builtin_view.list_entries()
+                }
+                coll_valid = configuration.library_collection_path in curated_paths
+                if coll_valid and env_valid:
+                    continue
+                self.stop(instance_id)
+                missing = "built-in collection" if not coll_valid else "environment"
+                self._set_status(
+                    instance_id,
+                    "failed",
+                    f"{instance_id} cannot run: missing {missing} for port "
+                    f"{configuration.port}",
+                )
+                changed = True
+                continue
+
+            if configuration.library_id:
+                if configuration.environment_id is None:
+                    logger.debug(
+                        "mcp_registry_reconcile_standalone_library_server instance_id=%s "
+                        "library_id=%s skipping_environment_check=True",
+                        instance_id,
+                        configuration.library_id,
+                    )
+                if valid_environment_ids is not None:
+                    env_valid = (
+                        not configuration.environment_id
+                        or configuration.environment_id in valid_environment_ids
+                    )
+                else:
+                    env = (
+                        self._environment_lookup(configuration.environment_id)
+                        if configuration.environment_id
+                        else None
+                    )
+                    env_valid = not configuration.environment_id or env is not None
+
+                lib_valid = False
+                coll_valid = False
+                if self.library_service is not None:
+                    get_connection = getattr(self.library_service, "get_connection", None)
+                    if callable(get_connection):
+                        lib_valid = get_connection(configuration.library_id) is not None
+                    if lib_valid:
+                        coll_valid = self._ordinary_library_collection_resolves(
+                            configuration
+                        )
+
+                if lib_valid and coll_valid and env_valid:
+                    continue
+                if not lib_valid:
+                    missing = "library"
+                elif not coll_valid:
+                    missing = "library collection"
+                    logger.debug(
+                        "mcp_registry_ordinary_library_collection_unresolved "
+                        "instance_id=%s library_id=%s",
+                        instance_id,
+                        configuration.library_id,
+                    )
+                else:
+                    missing = "environment"
+                self.stop(instance_id)
+                self._set_status(
+                    instance_id,
+                    "failed",
+                    f"{instance_id} cannot run: missing {missing} for port "
+                    f"{configuration.port}",
+                )
+                changed = True
+                continue
+
+            if valid_collection_ids is not None:
+                coll_valid = (
+                    configuration.collection_id is not None
+                    and configuration.collection_id in valid_collection_ids
+                )
+            else:
+                coll_valid = (
+                    configuration.collection_id is not None
+                    and self._collection_lookup(configuration.collection_id) is not None
+                )
+
+            if valid_environment_ids is not None:
+                env_valid = (
+                    configuration.environment_id is not None
+                    and configuration.environment_id in valid_environment_ids
+                )
+            else:
+                env_valid = (
+                    configuration.environment_id is not None
+                    and self._environment_lookup(configuration.environment_id) is not None
+                )
+
+            if coll_valid and env_valid:
+                continue
+            self.stop(instance_id)
+            missing = "collection" if not coll_valid else "environment"
+            self._set_status(
+                instance_id,
+                "failed",
+                f"{instance_id} cannot run: missing {missing} for port "
+                f"{configuration.port}",
+            )
+            changed = True
+        return changed

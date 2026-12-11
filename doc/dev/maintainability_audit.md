@@ -189,6 +189,11 @@ Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting de
 | `ui/dialogs/mcp_servers_dialog.py` `_McpServerEditor.__init__` | 229 | 43 | 4 |
 | `core/mcp_server_registry.py` `MCPServerRegistry.reconcile_references` | 169 | 40 | 4 |
 
+These values are reproducible with `make complexity-report MODULE=<path>`, and
+`make check-complexity` keeps each registered function within its cap. See
+[Function Complexity Gate](function_complexity_gate.md) for the counting rules, the registry,
+and the ratchet policy.
+
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
 planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
 into eight Debt children in sprint 2133 (`31` SP). All eight are open. Scope, acceptance
