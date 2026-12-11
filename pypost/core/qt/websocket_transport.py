@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from datetime import datetime
+from typing import Any, NamedTuple, Optional
 
 from PySide6.QtCore import QByteArray, QObject, QUrl
 from PySide6.QtNetwork import QAbstractSocket, QNetworkRequest, QSslConfiguration, QSslSocket
@@ -87,61 +88,7 @@ class QtWebSocketTransport(WebSocketTransport):
 
     def _on_ssl_errors(self, errors: list[object]) -> None:
         if self._listener is not None:
-            parsed_errors: list[TlsCertificateError] = []
-            for e in errors:
-                if isinstance(e, TlsCertificateError):
-                    parsed_errors.append(e)
-                    continue
-
-                msg = str(getattr(e, "errorString", lambda: str(e))())
-                code = "ssl_error"
-                if hasattr(e, "error"):
-                    err_enum = e.error()
-                    code = getattr(err_enum, "name", str(err_enum)).lower()
-                elif "self-signed" in msg.lower():
-                    code = "self_signed"
-                elif "host" in msg.lower() and "match" in msg.lower():
-                    code = "host_mismatch"
-                elif "expired" in msg.lower():
-                    code = "expired"
-
-                subject = ""
-                issuer = ""
-                fingerprint = ""
-                expiry_date = None
-
-                cert = getattr(e, "certificate", lambda: None)()
-                if cert is not None and getattr(cert, "isNull", lambda: True)() is False:
-                    if hasattr(cert, "subjectDisplayName"):
-                        subject = cert.subjectDisplayName()
-                    if hasattr(cert, "issuerDisplayName"):
-                        issuer = cert.issuerDisplayName()
-                    if hasattr(cert, "digest"):
-                        try:
-                            digest_hex = cert.digest().toHex().data().decode("utf-8")
-                            if digest_hex:
-                                fingerprint = f"SHA256:{digest_hex}"
-                        except Exception:
-                            pass
-                    if hasattr(cert, "expiryDate"):
-                        try:
-                            qdt = cert.expiryDate()
-                            if hasattr(qdt, "toPython"):
-                                expiry_date = qdt.toPython()
-                        except Exception:
-                            pass
-
-                parsed_errors.append(
-                    TlsCertificateError(
-                        error_code=code,
-                        message=msg,
-                        certificate_subject=subject,
-                        certificate_issuer=issuer,
-                        certificate_fingerprint=fingerprint,
-                        expiry_date=expiry_date,
-                    )
-                )
-
+            parsed_errors: list[TlsCertificateError] = [_parse_ssl_error(e) for e in errors]
             logger.warning(
                 "websocket_transport_ssl_errors_encountered count=%d errors=%s",
                 len(parsed_errors),
@@ -226,3 +173,105 @@ class QtWebSocketTransport(WebSocketTransport):
     def negotiated_subprotocol(self) -> str:
         """Return the negotiated subprotocol or empty string."""
         return self._socket.subprotocol() or ""
+
+
+class _CertificateDetails(NamedTuple):
+    """Certificate fields of one TLS error; defaults mean no usable certificate."""
+
+    subject: Any = ""
+    issuer: Any = ""
+    fingerprint: str = ""
+    expiry_date: Optional[datetime] = None
+
+
+def _parse_ssl_error(e: object) -> TlsCertificateError:
+    """Return ``e`` unchanged if already parsed, else convert one Qt SSL error."""
+    if isinstance(e, TlsCertificateError):
+        return e
+    msg = _ssl_error_message(e)
+    code = _ssl_error_code(e, msg)
+    details = _certificate_details(e)
+    return TlsCertificateError(
+        error_code=code,
+        message=msg,
+        certificate_subject=details.subject,
+        certificate_issuer=details.issuer,
+        certificate_fingerprint=details.fingerprint,
+        expiry_date=details.expiry_date,
+    )
+
+
+def _ssl_error_message(e: object) -> str:
+    """Return the human-readable message of one SSL error."""
+    return str(getattr(e, "errorString", lambda: str(e))())
+
+
+def _ssl_error_code(e: object, message: str) -> str:
+    """Return the error code: the ``error()`` enum name if present, else a message heuristic."""
+    if hasattr(e, "error"):
+        err_enum = e.error()
+        return getattr(err_enum, "name", str(err_enum)).lower()
+    return _ssl_message_code(message)
+
+
+def _ssl_message_code(message: str) -> str:
+    """Classify an SSL error message without an ``error()`` enum; first match wins."""
+    if "self-signed" in message.lower():
+        return "self_signed"
+    if "host" in message.lower() and "match" in message.lower():
+        return "host_mismatch"
+    if "expired" in message.lower():
+        return "expired"
+    return "ssl_error"
+
+
+def _certificate_details(e: object) -> _CertificateDetails:
+    """Collect subject, issuer, fingerprint and expiry of the error's certificate."""
+    cert = _usable_certificate(e)
+    if cert is None:
+        return _CertificateDetails()
+    subject: Any = ""
+    issuer: Any = ""
+    fingerprint = ""
+    expiry_date: Optional[datetime] = None
+    if hasattr(cert, "subjectDisplayName"):
+        subject = cert.subjectDisplayName()
+    if hasattr(cert, "issuerDisplayName"):
+        issuer = cert.issuerDisplayName()
+    if hasattr(cert, "digest"):
+        fingerprint = _certificate_fingerprint(cert)
+    if hasattr(cert, "expiryDate"):
+        expiry_date = _certificate_expiry(cert)
+    return _CertificateDetails(subject, issuer, fingerprint, expiry_date)
+
+
+def _usable_certificate(e: object) -> Any:
+    """Return the error's certificate when present and ``isNull()`` is exactly ``False``."""
+    cert = getattr(e, "certificate", lambda: None)()
+    if cert is not None and getattr(cert, "isNull", lambda: True)() is False:
+        return cert
+    return None
+
+
+def _certificate_fingerprint(cert: Any) -> str:
+    """Return ``SHA256:<hex>`` from ``cert.digest()``, or ``""`` on empty digest or any error."""
+    fingerprint = ""
+    try:
+        digest_hex = cert.digest().toHex().data().decode("utf-8")
+        if digest_hex:
+            fingerprint = f"SHA256:{digest_hex}"
+    except Exception:
+        pass
+    return fingerprint
+
+
+def _certificate_expiry(cert: Any) -> Optional[datetime]:
+    """Return ``cert.expiryDate().toPython()``, or ``None`` when unavailable or on any error."""
+    expiry_date: Optional[datetime] = None
+    try:
+        qdt = cert.expiryDate()
+        if hasattr(qdt, "toPython"):
+            expiry_date = qdt.toPython()
+    except Exception:
+        pass
+    return expiry_date

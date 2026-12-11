@@ -29,7 +29,7 @@ make check                   # lint, check-complexity, test, verify-ai-tasks
 Successful check output is a single summary line:
 
 ```text
-check-complexity: 24 entries checked, 0 violations
+check-complexity: 32 entries checked, 0 violations
 ```
 
 A failing check prints one line per violation, in sorted key order, `CC` before `ND` for the
@@ -39,7 +39,7 @@ same key, then the summary:
 pypost/x.py::A.f: CC 17 exceeds cap 14
 pypost/x.py::A.f: ND 4 exceeds cap 3
 pypost/y.py::g: not found
-check-complexity: 24 entries checked, 3 violations
+check-complexity: 32 entries checked, 3 violations
 ```
 
 The report lists every function of the module, nested defs included, in source order (output
@@ -172,7 +172,7 @@ same change as the code. The `Target:` comment of each entry names the child tha
 | Registry key (path omitted) | Owner |
 | --- | --- |
 | `LibraryVariableResolver.resolve` and its two nested defs | PYPOST-1718 (Done: `resolve` `4 / 1`; nested defs renamed to `_CollectionScope.is_other_collection_var` and `_LayerAccumulator.apply`) |
-| `QtWebSocketTransport._on_ssl_errors` | PYPOST-1719 |
+| `QtWebSocketTransport._on_ssl_errors` | PYPOST-1719 (Done: `_on_ssl_errors` `2 / 1`) |
 | `worker_main` and `worker_main.<locals>._send_ipc` | PYPOST-1720 |
 | `MCPServerRegistry.reconcile_references` | PYPOST-1721 |
 | `_McpServerEditor.__init__` | PYPOST-1722 |
