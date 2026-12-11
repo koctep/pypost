@@ -1,0 +1,212 @@
+# Frozen calibration fixture (PYPOST-1717). Do not edit.
+# Source: pypost/core/mcp_worker_process.py at revision ef032ce3, lines 149-357 (verbatim).
+# Target: worker_main; audit (PYPOST-1616) LOC 209, CC 45, ND 5.
+def worker_main(conn: Any) -> None:
+    """Top-level spawn target: IPC control loop + uvicorn serving."""
+    logging.basicConfig(level=logging.WARNING)
+    store: _SnapshotStore | None = None
+    impl: MCPServerImpl | MCPProxyServerImpl | None = None
+    hang_mode = False
+    stop_flag: dict[str, Any] = {"stop": False, "server": None}
+    serve_thread = None
+    send_lock = threading.Lock()
+
+    def _send_ipc(payload: dict[str, Any]) -> None:
+        with send_lock:
+            try:
+                conn.send(payload)
+            except (BrokenPipeError, OSError, EOFError):
+                pass
+
+    try:
+        while True:
+            if hang_mode:
+                # Ignore STOP; wait for supervisor SIGKILL.
+                time.sleep(3600)
+                continue
+
+            try:
+                if not conn.poll(0.2):
+                    continue
+                message = conn.recv()
+            except (EOFError, OSError, BrokenPipeError):
+                break
+
+            if not isinstance(message, dict):
+                continue
+
+            try:
+                validate_message_version(message)
+            except McpProtocolVersionError as exc:
+                logger.warning(
+                    "mcp_worker_ipc_version_rejected received_v=%s supported=%s error=%s",
+                    getattr(exc, "received_v", None),
+                    getattr(exc, "supported_versions", None),
+                    exc,
+                )
+                if store is None:
+                    _send_ipc(
+                        make_message(
+                            "START_FAILED",
+                            message=f"Incompatible IPC protocol version: {exc}",
+                        )
+                    )
+                    break
+                else:
+                    _send_ipc(
+                        make_message(
+                            "WORKER_ERROR",
+                            message=f"Incompatible IPC protocol version: {exc}",
+                        )
+                    )
+                    continue
+
+            msg_type = message_type(message)
+
+            if msg_type == "START":
+                if store is not None:
+                    continue
+                variables = dict(message.get("variables") or {})
+                hidden = set(message.get("hidden_keys") or [])
+                overridable = set(message.get("overridable_keys") or [])
+                store = _SnapshotStore(variables, hidden, overridable)
+                tools = decode_tools(list(message.get("tools") or []))
+                host = str(message.get("host") or "127.0.0.1")
+                port = int(message.get("port") or 0)
+
+                implementation = (
+                    MCPProxyServerImpl
+                    if message.get("server_type") == "proxy"
+                    else MCPServerImpl
+                )
+                proxy_settings: dict[str, Any] = {}
+                if implementation is MCPProxyServerImpl:
+                    proxy_settings = {
+                        "upstream_url": str(message.get("upstream_url") or ""),
+                        "upstream_transport": cast(
+                            Literal["streamable_http", "sse"],
+                            message.get("upstream_transport", "streamable_http"),
+                        ),
+                        "headers": dict(message.get("headers") or {}),
+                        "timeout": float(message.get("timeout", 30.0)),
+                    }
+                worker_template_service = TemplateService()
+                worker_activity_log = McpActivityLog(
+                    on_append=lambda entry: _send_ipc(
+                        make_message(
+                            "ACTIVITY_RECORDED",
+                            entry=encode_activity_entry(entry),
+                        )
+                    )
+                )
+                logger.debug(
+                    "mcp_worker_template_service_initialized server_type=%s",
+                    "proxy" if implementation is MCPProxyServerImpl else "local",
+                )
+                impl = implementation(
+                    name=str(message.get("name") or "pypost-mcp-worker"),
+                    variable_supplier=lambda: dict(store.variables),
+                    hidden_keys_supplier=lambda: set(store.hidden_keys),
+                    overridable_keys_supplier=lambda: set(
+                        store.overridable_keys
+                    ),
+                    template_service=worker_template_service,
+                    activity_log=worker_activity_log,
+                    **proxy_settings,
+                )
+                if isinstance(impl, MCPServerImpl):
+                    impl.register_tools(tools)
+
+                serve_thread = threading.Thread(
+                    target=_run_uvicorn,
+                    args=(impl, host, port, stop_flag, _send_ipc),
+                    daemon=True,
+                )
+                serve_thread.start()
+
+            elif msg_type == "UPDATE_TOOLS":
+                if impl is None:
+                    continue
+                try:
+                    tools = decode_tools(list(message.get("tools") or []))
+                    if isinstance(impl, MCPServerImpl):
+                        impl.register_tools(tools)
+                    _send_ipc(make_message("ACK", correlating="UPDATE_TOOLS"))
+                except Exception as exc:
+                    err_name = type(exc).__name__
+                    logger.error(
+                        "mcp_worker_update_tools_failed error=%s",
+                        err_name,
+                    )
+                    _send_ipc(
+                        make_message(
+                            "WORKER_ERROR",
+                            message=f"update_tools failed: {err_name}",
+                        )
+                    )
+
+            elif msg_type == "UPDATE_VARIABLES":
+                if store is None:
+                    continue
+                store.update(
+                    dict(message.get("variables") or {}),
+                    set(message.get("hidden_keys") or []),
+                    set(message.get("overridable_keys") or []),
+                )
+                logger.debug(
+                    "mcp_worker_variables_updated variable_count=%d hidden_count=%d",
+                    len(store.variables),
+                    len(store.hidden_keys),
+                )
+                _send_ipc(make_message("ACK", correlating="UPDATE_VARIABLES"))
+
+            elif msg_type == "HEARTBEAT":
+                _send_ipc(
+                    make_message(
+                        "HEARTBEAT_PONG",
+                        nonce=message.get("nonce"),
+                    )
+                )
+
+            elif msg_type == "STOP":
+                if hang_mode:
+                    continue
+                stop_flag["stop"] = True
+                server = stop_flag.get("server")
+                if server is not None:
+                    server.should_exit = True
+                if serve_thread is not None:
+                    serve_thread.join(timeout=1.5)
+                _send_ipc(make_message("EXITED"))
+                break
+
+            elif msg_type == "DEBUG_ABORT":
+                if not _debug_ipc_allowed():
+                    logger.warning(
+                        "mcp_worker_debug_opcode_rejected opcode=DEBUG_ABORT"
+                    )
+                    continue
+                # Test-only fatal child exit without killing the host.
+                os._exit(1)
+
+            elif msg_type == "DEBUG_HANG":
+                if not _debug_ipc_allowed():
+                    logger.warning(
+                        "mcp_worker_debug_opcode_rejected opcode=DEBUG_HANG"
+                    )
+                    continue
+                hang_mode = True
+                # Keep uvicorn running but ignore future STOP messages.
+
+    except Exception:
+        logger.exception("mcp_worker_fatal")
+        try:
+            _send_ipc(make_message("WORKER_ERROR", message="fatal worker error"))
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass

@@ -20,7 +20,9 @@ All repository operations (building, testing, linting, dependency management, ar
 
 | Command | Purpose |
 | --- | --- |
-| `make check` | Combined quality gate: runs `lint`, `test`, and `verify-ai-tasks` |
+| `make check` | Combined quality gate: runs `lint`, `check-complexity`, `test`, and `verify-ai-tasks` |
+| `make check-complexity` | Verify registered functions stay within their `CC` / `ND` caps |
+| `make complexity-report MODULE=<path>` | Print `LOC`, `CC`, `ND` per function of one module |
 | `make test` | Run fast test suite |
 | `make test-cov` | Run fast test suite with code coverage report |
 | `make lint` | Run flake8 static analysis and doc linting |
