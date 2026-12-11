@@ -197,9 +197,9 @@ and the ratchet policy.
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
 planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
-into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717, PYPOST-1718, and PYPOST-1719 are
-Done; the other five are open. Scope, acceptance criteria, and dependencies are in the
-[decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
+into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717, PYPOST-1718, PYPOST-1719, and
+PYPOST-1720 are Done; the other four are open. Scope, acceptance criteria, and dependencies are
+in the [decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
 
 1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
    for `CC` / `ND`, first. In parallel,
@@ -211,7 +211,9 @@ Done; the other five are open. Scope, acceptance criteria, and dependencies are 
    [PYPOST-1719](https://pypost.atlassian.net/browse/PYPOST-1719) `_on_ssl_errors` (Done:
    measured `CC 2` / `ND 1`, was `19` / `6`; its eight module-level helpers are registered at
    `CC <= 6`, `ND <= 2`),
-   [PYPOST-1720](https://pypost.atlassian.net/browse/PYPOST-1720) `worker_main`,
+   [PYPOST-1720](https://pypost.atlassian.net/browse/PYPOST-1720) `worker_main` (Done: measured
+   `CC 4` / `ND 2`, was `45` / `5`; `_WorkerSession`, its seven message handlers, and three
+   module-level helpers are registered at `CC <= 6`, `ND <= 2`),
    [PYPOST-1721](https://pypost.atlassian.net/browse/PYPOST-1721) `reconcile_references`,
    [PYPOST-1722](https://pypost.atlassian.net/browse/PYPOST-1722) `_McpServerEditor.__init__`.
 3. [PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724): `_monitor_loop`

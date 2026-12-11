@@ -143,15 +143,106 @@ nd = 10
 
 [functions."pypost/core/mcp_worker_process.py::worker_main"]
 # PYPOST-1717 seed: measured 45 / 5 at ef032ce3; audit (PYPOST-1616) 45 / 5.
+# PYPOST-1720: lowered 45 / 5 -> 4 / 2 after _WorkerSession / dispatch split (base 3632f8e5).
 # Target: PYPOST-1720.
-cc = 45
-nd = 5
+cc = 4
+nd = 2
 
-[functions."pypost/core/mcp_worker_process.py::worker_main.<locals>._send_ipc"]
-# PYPOST-1717 seed: measured 2 / 2 at ef032ce3; nested def, no audit value.
-# Target: refactored with its parent (PYPOST-1720).
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession.__init__"]
+# PYPOST-1720: extracted from worker_main; measured 1 / 0 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession.send"]
+# PYPOST-1720: replaces worker_main.<locals>._send_ipc (seed 2 / 2); measured 2 / 2.
+# Target: PYPOST-1720.
 cc = 2
 nd = 2
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession.run"]
+# PYPOST-1720: extracted from worker_main; measured 2 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._step"]
+# PYPOST-1720: extracted from worker_main; measured 5 / 2 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 5
+nd = 2
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle"]
+# PYPOST-1720: extracted from worker_main; measured 3 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._reject_version"]
+# PYPOST-1720: extracted from worker_main; measured 2 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_start"]
+# PYPOST-1720: extracted from worker_main; measured 6 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 6
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_update_tools"]
+# PYPOST-1720: extracted from worker_main; measured 5 / 2 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 5
+nd = 2
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_update_variables"]
+# PYPOST-1720: extracted from worker_main; measured 2 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_heartbeat"]
+# PYPOST-1720: extracted from worker_main; measured 1 / 0 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_stop"]
+# PYPOST-1720: extracted from worker_main; measured 4 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 4
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_debug_abort"]
+# PYPOST-1720: extracted from worker_main; measured 2 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._handle_debug_hang"]
+# PYPOST-1720: extracted from worker_main; measured 2 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_snapshot_fields"]
+# PYPOST-1720: extracted from worker_main; measured 4 / 0 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 4
+nd = 0
+
+[functions."pypost/core/mcp_worker_process.py::_build_impl"]
+# PYPOST-1720: extracted from worker_main; measured 5 / 1 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 5
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_proxy_settings"]
+# PYPOST-1720: extracted from worker_main; measured 3 / 0 (base 3632f8e5).
+# Target: PYPOST-1720.
+cc = 3
+nd = 0
 
 [functions."pypost/ui/dialogs/mcp_servers_dialog.py::_McpServerEditor.__init__"]
 # PYPOST-1717 seed: measured 43 / 4 at ef032ce3; audit (PYPOST-1616) 43 / 4.

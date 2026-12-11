@@ -329,17 +329,19 @@ and retry the operation rather than replacing registry state around a live child
 
 ### `mcp_worker_process.worker_main`
 
-Headless spawn entrypoint. Must not import PySide6. On `START`, instantiates a worker-local
-`TemplateService()` (logging `mcp_worker_template_service_initialized server_type=%s` at `DEBUG`
-level) and selects `MCPProxyServerImpl` when `server_type == "proxy"` (supplying `upstream_url`,
+Headless spawn entrypoint. Must not import PySide6. On `START`, `_build_impl` (called from
+`_WorkerSession._handle_start`) instantiates a worker-local `TemplateService()` (logging
+`mcp_worker_template_service_initialized server_type=%s` at `DEBUG` level) and selects
+`MCPProxyServerImpl` when `server_type == "proxy"` (supplying `upstream_url`,
 `upstream_transport`, copied `headers`, `timeout`, `template_service=worker_template_service`,
 `activity_log=worker_activity_log`, and `_SnapshotStore` variable/key suppliers) or
 `MCPServerImpl` otherwise (registering decoded local tools only for local servers;
 PYPOST-1464, PYPOST-1563, PYPOST-1565). The worker-local `McpActivityLog` forwards each
-appended `McpActivityEntry` as an `ACTIVITY_RECORDED` IPC envelope via `_send_ipc()`
-serialized under `send_lock`. On `UPDATE_VARIABLES`, updates
-`_SnapshotStore` in place and logs `mcp_worker_variables_updated variable_count=%d hidden_count=%d`
-at `DEBUG` level (counts only; never key names, values, or `os.environ` contents). On
+appended `McpActivityEntry` as an `ACTIVITY_RECORDED` IPC envelope via
+`_WorkerSession.send()` serialized under the session's `_send_lock`. On `UPDATE_VARIABLES`,
+updates `_SnapshotStore` in place and logs
+`mcp_worker_variables_updated variable_count=%d hidden_count=%d` at `DEBUG` level (counts only;
+never key names, values, or `os.environ` contents). On
 `UPDATE_TOOLS`, decodes incoming tools via `decode_tools`, calls `impl.register_tools(tools)` on
 `MCPServerImpl` (atomically replacing `tools_map`), and responds with
 `ACK(correlating="UPDATE_TOOLS")` or `WORKER_ERROR` (logging exception class name only via
@@ -409,10 +411,12 @@ the UI activity viewer (`McpActivityDialog`) behaves identically to thread mode:
    - `encode_activity_entry(entry)` and `decode_activity_entry(payload)` wrap `to_dict()` /
      `from_dict()` for `"ACTIVITY_RECORDED"` envelopes without importing Qt.
 3. **Thread-safe worker emission (`pypost/core/mcp_worker_process.py`)**:
-   - `worker_main` creates a worker-local `McpActivityLog(on_append=...)` and passes it as
+   - On `START`, `_build_impl` (called from `_WorkerSession._handle_start`) creates a
+     worker-local `McpActivityLog(on_append=...)` and passes it as
      `activity_log` to `MCPProxyServerImpl` and `MCPServerImpl`.
-   - `on_append` calls `_send_ipc(make_message("ACTIVITY_RECORDED", entry=encode_activity_entry(entry)))`,
-     which acquires `send_lock` before writing to the worker pipe so concurrent asyncio/uvicorn
+   - `on_append` calls the session's `send` (`_WorkerSession.send`) with
+     `make_message("ACTIVITY_RECORDED", entry=encode_activity_entry(entry))`,
+     which acquires `_send_lock` before writing to the worker pipe so concurrent asyncio/uvicorn
      activity emissions never interleave with `ACK`, `HEARTBEAT_PONG`, or `EXITED` frames.
 4. **Supervisor dispatch (`pypost/core/mcp_process_supervisor.py`)**:
    - `McpProcessSupervisor` accepts `on_activity: Callable[[str, McpActivityEntry], None] | None = None`.
