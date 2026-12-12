@@ -197,8 +197,8 @@ and the ratchet policy.
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
 planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
-into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 through PYPOST-1721 are Done;
-the other three are open. Scope, acceptance criteria, and dependencies are in the
+into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 through PYPOST-1722 are Done;
+the other two are open. Scope, acceptance criteria, and dependencies are in the
 [decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
 
 1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
@@ -217,7 +217,9 @@ the other three are open. Scope, acceptance criteria, and dependencies are in th
    [PYPOST-1721](https://pypost.atlassian.net/browse/PYPOST-1721) `reconcile_references` (Done:
    measured `CC 3` / `ND 2`, was `40` / `4`; its nine per-kind and shared helpers are
    registered at `CC <= 8`, `ND <= 1`),
-   [PYPOST-1722](https://pypost.atlassian.net/browse/PYPOST-1722) `_McpServerEditor.__init__`.
+   [PYPOST-1722](https://pypost.atlassian.net/browse/PYPOST-1722) `_McpServerEditor.__init__`
+   (Done: measured `CC 1` / `ND 0`, was `43` / `4`; its 17 section-builder helpers are
+   registered at `CC <= 7`, `ND <= 2`).
 3. [PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724): `_monitor_loop`
    decomposition. It starts only after
    [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) (`TD-2`) and PYPOST-1723 are
@@ -228,7 +230,13 @@ the other three are open. Scope, acceptance criteria, and dependencies are in th
 `MCPServerRegistry` methods are over the cap and not registered yet: `stop` (`21` / `3`),
 `refresh_collection` (`18` / `4`), `_reconfigure_process` (`20` / `4`), and
 `_validate_replacement_references` (`13` / `4`);
-[PYPOST-1732](https://pypost.atlassian.net/browse/PYPOST-1732) tracks them.
+[PYPOST-1732](https://pypost.atlassian.net/browse/PYPOST-1732) tracks them. In
+`mcp_servers_dialog.py`, seven other `_McpServerEditor` methods are over the cap and not
+registered yet (`_on_configure_variables_clicked` `28` / `3` .. `_on_library_profile_changed`
+`9` / `4`); [PYPOST-1734](https://pypost.atlassian.net/browse/PYPOST-1734) tracks them.
+`McpServersDialog._builtin_collection_description` (`6` / `4`) and
+`_library_collection_description` (`12` / `4`) are over the `ND` cap;
+[PYPOST-1733](https://pypost.atlassian.net/browse/PYPOST-1733) tracks them.
 
 The PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
 now 81 LOC.
