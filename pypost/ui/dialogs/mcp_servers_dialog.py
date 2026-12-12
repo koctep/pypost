@@ -476,6 +476,38 @@ class _McpServerEditor(QDialog):
         parent=None,
     ) -> None:
         super().__init__(parent)
+        self._init_state(
+            configuration,
+            existing_configurations,
+            create_environment,
+            get_environments,
+            environments,
+        )
+        self._build_identity_fields(configuration, default_host, default_port)
+        self._build_source_selectors(builtin_view)
+        self._build_builtin_collection_combo()
+        self._init_library_state(
+            configuration, library_selections, library_service, library_worker_factory
+        )
+        self._populate_selection_combos(collections, environments)
+        self._build_proxy_fields(configuration)
+        self._preselect_from_configuration(configuration, default_environment)
+        self._bind_environment_selector()
+        self._add_form_rows()
+        self._build_copy_actions(collections, create_collection, get_collections)
+        self._add_error_and_button_rows()
+        self._connect_editor_signals()
+        self._apply_initial_state()
+
+    def _init_state(
+        self,
+        configuration: McpServerConfiguration | None,
+        existing_configurations: Iterable[McpServerConfiguration] | None,
+        create_environment: CreateEnvironment | None,
+        get_environments: Callable[[], Iterable[Environment]] | None,
+        environments: list[Environment],
+    ) -> None:
+        """Set the title, id, enabled flag, providers, copy flags, and existing configurations."""
         self.setWindowTitle("Edit MCP server" if configuration else "Add MCP server")
         self._id = configuration.id if configuration else str(uuid.uuid4())
         self._enabled = configuration.enabled if configuration else False
@@ -487,6 +519,14 @@ class _McpServerEditor(QDialog):
             existing_configurations or ()
         )
         self._last_port_error: str | None = None
+
+    def _build_identity_fields(
+        self,
+        configuration: McpServerConfiguration | None,
+        default_host: str,
+        default_port: int,
+    ) -> None:
+        """Create the form layout and the name, host, and port fields (port may be suggested)."""
         self._layout = QFormLayout(self)
         self._name = QLineEdit(configuration.name or "" if configuration else "")
         self._host = QLineEdit(configuration.host if configuration else default_host)
@@ -505,6 +545,8 @@ class _McpServerEditor(QDialog):
             )
         self._port.setValue(initial_port)
 
+    def _build_source_selectors(self, builtin_view: BuiltinCollectionView | None) -> None:
+        """Create the server type, collection, and collection source combos."""
         self._server_type = QComboBox()
         self._server_type.addItem("Local Collection", "local")
         self._server_type.addItem("Upstream Proxy", "proxy")
@@ -516,6 +558,8 @@ class _McpServerEditor(QDialog):
         self._collection_source.addItem("Connected library", "library")
         self._collection_source.addItem("Built-in", "builtin")
 
+    def _build_builtin_collection_combo(self) -> None:
+        """Fill the built-in combo; a failing catalogue is logged and leaves it empty."""
         self._builtin_collection = QComboBox()
         try:
             entries = self._builtin_view.list_entries()
@@ -531,6 +575,14 @@ class _McpServerEditor(QDialog):
                 3,  # Qt.ItemDataRole.ToolTipRole
             )
 
+    def _init_library_state(
+        self,
+        configuration: McpServerConfiguration | None,
+        library_selections: list[dict[str, object]] | None,
+        library_service,
+        library_worker_factory,
+    ) -> None:
+        """Create the library widgets and targets and open the ``_initializing`` window."""
         self._library = QComboBox()
         self._library_records: dict[str, Any] = {}
         self._library_collection = QComboBox()
@@ -570,6 +622,11 @@ class _McpServerEditor(QDialog):
         self._library_manifest_request: int | None = None
         self._last_collection_source = "workspace"
         self._initializing = True
+
+    def _populate_selection_combos(
+        self, collections: list[Collection], environments: list[Environment]
+    ) -> None:
+        """Create the environment combo; fill library-collection, collection, environment combos."""
         for item in self._library_selections:
             self._library_collection.addItem(
                 str(item.get("name") or item.get("path") or "Library collection"),
@@ -582,6 +639,8 @@ class _McpServerEditor(QDialog):
         for environment in environments:
             self._environment.addItem(environment.name, environment.id)
 
+    def _build_proxy_fields(self, configuration: McpServerConfiguration | None) -> None:
+        """Create the upstream URL, transport, and custom headers widgets."""
         self._upstream_url = QLineEdit(
             configuration.upstream_url or "" if configuration else ""
         )
@@ -594,38 +653,55 @@ class _McpServerEditor(QDialog):
         if configuration and configuration.headers:
             self._headers_table.set_data(configuration.headers)
 
+    def _preselect_from_configuration(
+        self,
+        configuration: McpServerConfiguration | None,
+        default_environment: Environment | None,
+    ) -> None:
+        """Preselect a saved server's combos and environment, or a new server's default env."""
         target_environment = (
             configuration.environment_id
             if configuration
             else getattr(default_environment, "id", None)
         )
         if configuration:
-            if configuration.server_type == "proxy":
-                self._select_data(self._server_type, "proxy")
-            else:
-                self._select_data(self._server_type, "local")
-            if configuration.bundled_library:
-                self._select_data(self._collection_source, "builtin")
-                # Preselect matching entry by library_collection_path
-                for idx in range(self._builtin_collection.count()):
-                    entry_data = self._builtin_collection.itemData(idx)
-                    entry_path = getattr(entry_data, "collection_path", entry_data)
-                    if entry_path == configuration.library_collection_path:
-                        self._builtin_collection.setCurrentIndex(idx)
-                        break
-            elif configuration.library_id:
-                self._select_data(self._collection_source, "library")
-                self._select_data(self._library, configuration.library_id)
-            elif configuration.collection_id:
-                self._select_data(self._collection, configuration.collection_id)
-            if configuration.upstream_transport:
-                self._select_data(self._upstream_transport, configuration.upstream_transport)
+            self._preselect_saved_server(configuration)
         if target_environment:
             self._select_data(self._environment, target_environment)
 
+    def _preselect_saved_server(self, configuration: McpServerConfiguration) -> None:
+        """Select the saved server type, collection source and collection, and transport."""
+        if configuration.server_type == "proxy":
+            self._select_data(self._server_type, "proxy")
+        else:
+            self._select_data(self._server_type, "local")
+        if configuration.bundled_library:
+            self._select_data(self._collection_source, "builtin")
+            self._preselect_builtin_entry(configuration.library_collection_path)
+        elif configuration.library_id:
+            self._select_data(self._collection_source, "library")
+            self._select_data(self._library, configuration.library_id)
+        elif configuration.collection_id:
+            self._select_data(self._collection, configuration.collection_id)
+        if configuration.upstream_transport:
+            self._select_data(self._upstream_transport, configuration.upstream_transport)
+
+    def _preselect_builtin_entry(self, collection_path: str | None) -> None:
+        """Select the first built-in entry whose collection path equals ``collection_path``."""
+        for idx in range(self._builtin_collection.count()):
+            entry_data = self._builtin_collection.itemData(idx)
+            entry_path = getattr(entry_data, "collection_path", entry_data)
+            if entry_path == collection_path:
+                self._builtin_collection.setCurrentIndex(idx)
+                break
+
+    def _bind_environment_selector(self) -> None:
+        """Connect the environment combo and apply its current selection to the headers table."""
         self._environment.currentIndexChanged.connect(self._on_environment_changed)
         self._on_environment_changed()
 
+    def _add_form_rows(self) -> None:
+        """Add the labelled field rows, building the Configure Variables button in place."""
         self._layout.addRow("Name", self._name)
         self._layout.addRow("Host", self._host)
         self._layout.addRow("Port", self._port)
@@ -637,6 +713,15 @@ class _McpServerEditor(QDialog):
         self._layout.addRow("Library Collection", self._library_collection)
         self._layout.addRow("Library Profile", self._library_profile)
         self._layout.addRow("Library Variables", self._library_variables)
+        self._build_configure_variables_button()
+        self._layout.addRow("", self._configure_variables_btn)
+        self._layout.addRow("Upstream URL", self._upstream_url)
+        self._layout.addRow("Transport", self._upstream_transport)
+        self._layout.addRow("Custom Headers", self._headers_table)
+        self._layout.addRow("Environment", self._environment)
+
+    def _build_configure_variables_button(self) -> None:
+        """Create the Configure Variables button, tag its widget ID, and connect its click."""
         self._configure_variables_btn = _ConfigureVariablesButton("Configure Variables…")
         self._configure_variables_btn.setAutoDefault(False)
         set_widget_id(
@@ -644,11 +729,14 @@ class _McpServerEditor(QDialog):
             MCP_SERVER_CONFIGURE_VARIABLES_BUTTON,
         )
         self._configure_variables_btn.clicked.connect(self._on_configure_variables_clicked)
-        self._layout.addRow("", self._configure_variables_btn)
-        self._layout.addRow("Upstream URL", self._upstream_url)
-        self._layout.addRow("Transport", self._upstream_transport)
-        self._layout.addRow("Custom Headers", self._headers_table)
-        self._layout.addRow("Environment", self._environment)
+
+    def _build_copy_actions(
+        self,
+        collections: list[Collection],
+        create_collection: CreateWorkspaceCollection | None,
+        get_collections: Callable[[], Iterable[Collection]] | None,
+    ) -> None:
+        """Create the built-in copy helper and the paired-environment copy button row."""
         self._collection_copy = BuiltinCollectionCopy(
             self, create_collection, get_collections or (lambda: collections)
         )
@@ -659,6 +747,8 @@ class _McpServerEditor(QDialog):
         self._builtin_collection.currentIndexChanged.connect(self._refresh_copy_action)
         self.finished.connect(self._mark_copy_closed)
 
+    def _add_error_and_button_rows(self) -> None:
+        """Add the error label row and the Save / Cancel button box row."""
         self._error = QLabel()
         self._error.setStyleSheet("color: #b00020;")
         self._error.setWordWrap(True)
@@ -671,12 +761,17 @@ class _McpServerEditor(QDialog):
         buttons.rejected.connect(self.reject)
         self._layout.addRow(buttons)
 
+    def _connect_editor_signals(self) -> None:
+        """Connect server type, source, library, library collection, profile, and port handlers."""
         self._server_type.currentIndexChanged.connect(self._on_server_type_changed)
         self._collection_source.currentIndexChanged.connect(self._on_collection_source_changed)
         self._library.currentIndexChanged.connect(self._on_library_changed)
         self._library_collection.currentIndexChanged.connect(self._on_library_collection_changed)
         self._library_profile.currentIndexChanged.connect(self._on_library_profile_changed)
         self._port.valueChanged.connect(self._on_port_changed)
+
+    def _apply_initial_state(self) -> None:
+        """Sync initial visibility, close ``_initializing``, and start library listing if needed."""
         self._on_server_type_changed()
         self._last_collection_source = str(self._collection_source.currentData() or "workspace")
         self._initializing = False

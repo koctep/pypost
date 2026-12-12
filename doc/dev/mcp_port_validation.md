@@ -113,7 +113,7 @@ No new settings keys or environment variables are introduced.
 | `mcp_port_uniqueness_rejected` | Log | `WARNING` | Emitted by `validate_app_settings_payload` with `port`, `target_id`, and `conflicting_id` (or `reason=duplicate_port`). |
 | `mcp_port_suggestion_exhausted` | Log | `WARNING` | Emitted by `suggest_available_port` with `preferred_port` if all ports in `[1024, 65535]` are occupied. |
 | `mcp_library_save_failed outcome=validation_error` | Log | `WARNING` | Emitted by `LibraryMcpSaveTransaction.commit()` when pre-commit `AppSettings` validation raises `ValueError`. |
-| `mcp_server_editor_port_suggested` | Log | `DEBUG` | Emitted by `_McpServerEditor.__init__` with `preferred` and `suggested` when Add mode picks a fallback port. |
+| `mcp_server_editor_port_suggested` | Log | `DEBUG` | Emitted by `_McpServerEditor._build_identity_fields` (called by `__init__`) with `preferred` and `suggested` when Add mode picks a fallback port. |
 | `track_mcp_library_save("validation_error", duration)` | Metric | `MetricsTrackerProtocol` | Records pre-commit validation-failure count and duration in `LibraryMcpSaveTransaction.commit()`. |
 
 ## Troubleshooting

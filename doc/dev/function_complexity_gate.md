@@ -29,7 +29,7 @@ make check                   # lint, check-complexity, test, verify-ai-tasks
 Successful check output is a single summary line:
 
 ```text
-check-complexity: 56 entries checked, 0 violations
+check-complexity: 73 entries checked, 0 violations
 ```
 
 A failing check prints one line per violation, in sorted key order, `CC` before `ND` for the
@@ -39,7 +39,7 @@ same key, then the summary:
 pypost/x.py::A.f: CC 17 exceeds cap 14
 pypost/x.py::A.f: ND 4 exceeds cap 3
 pypost/y.py::g: not found
-check-complexity: 56 entries checked, 3 violations
+check-complexity: 73 entries checked, 3 violations
 ```
 
 The report lists every function of the module, nested defs included, in source order (output
@@ -175,7 +175,7 @@ same change as the code. The `Target:` comment of each entry names the child tha
 | `QtWebSocketTransport._on_ssl_errors` | PYPOST-1719 (Done: `_on_ssl_errors` `2 / 1`) |
 | `worker_main` and `worker_main.<locals>._send_ipc` | PYPOST-1720 (Done: `worker_main` `4 / 2`; `_send_ipc` closure removed, replaced by `_WorkerSession.send`) |
 | `MCPServerRegistry.reconcile_references` | PYPOST-1721 (Done: `reconcile_references` `3 / 2`; nine helpers `_unresolved_reference` .. `_fail_unresolved_reference` registered) |
-| `_McpServerEditor.__init__` | PYPOST-1722 |
+| `_McpServerEditor.__init__` | PYPOST-1722 (Done: `__init__` `1 / 0`; 17 helpers `_init_state` .. `_apply_initial_state` registered) |
 | `McpProcessSupervisor._monitor_loop` | PYPOST-1724 (after PYPOST-1723) |
 
 Steps:
