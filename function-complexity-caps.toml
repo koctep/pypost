@@ -252,9 +252,64 @@ nd = 4
 
 [functions."pypost/core/mcp_server_registry.py::MCPServerRegistry.reconcile_references"]
 # PYPOST-1717 seed: measured 40 / 4 at ef032ce3; audit (PYPOST-1616) 40 / 4.
+# PYPOST-1721: lowered 40 / 4 -> 3 / 2 after per-kind reference split (base 117eeeb5).
 # Target: PYPOST-1721.
-cc = 40
-nd = 4
+cc = 3
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 4 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 4
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._proxy_unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 2 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._bundled_unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 5 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 5
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._library_unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 8 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 8
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._workspace_unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 4 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 4
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._optional_environment_resolves"]
+# PYPOST-1721: extracted from reconcile_references; measured 3 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._required_reference_resolves"]
+# PYPOST-1721: extracted from reconcile_references; measured 3 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._library_connection_resolves"]
+# PYPOST-1721: extracted from reconcile_references; measured 3 / 1 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._fail_unresolved_reference"]
+# PYPOST-1721: extracted from reconcile_references; measured 1 / 0 (base 117eeeb5).
+# Target: PYPOST-1721.
+cc = 1
+nd = 0
 
 [functions."pypost/core/qt/websocket_transport.py::QtWebSocketTransport._on_ssl_errors"]
 # PYPOST-1717 seed: measured 19 / 6 at ef032ce3; audit (PYPOST-1616) 19 / 6.

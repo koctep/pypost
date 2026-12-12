@@ -339,7 +339,8 @@ In [`LibraryRuntimeResolver`](file:///home/src/pypost/core/library_runtime_resol
 In [`MCPServerRegistry`](file:///home/src/pypost/core/mcp_server_registry.py):
 - **Standalone Reference Reconciliation (`reconcile_references`)**:
   - Previously, `reconcile_references()` assumed all local servers require workspace collections and workspace environments, stopping library servers without workspace environments with `"cannot run: missing environment"`.
-  - Under the standalone architecture, `reconcile_references()` introduces dedicated branches:
+  - Under the standalone architecture, `reconcile_references()` dispatches each row to a
+    per-kind check (`_unresolved_reference`, PYPOST-1721) with dedicated branches:
     - **Library servers (`configuration.library_id`, non-Built-in)**: checks the library
       connection via `self.library_service.get_connection` **and** that the selected library
       collection still resolves (`_ordinary_library_collection_resolves`, aligned with
