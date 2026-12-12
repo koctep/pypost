@@ -731,161 +731,168 @@ class MCPServerRegistry(QObject):
         """
         changed = False
         for instance_id, configuration in self._configurations.items():
-            if configuration.server_type == "proxy":
-                if valid_environment_ids is not None:
-                    env_valid = (
-                        not configuration.environment_id
-                        or configuration.environment_id in valid_environment_ids
-                    )
-                else:
-                    env = (
-                        self._environment_lookup(configuration.environment_id)
-                        if configuration.environment_id
-                        else None
-                    )
-                    env_valid = not configuration.environment_id or env is not None
-
-                if env_valid:
-                    continue
-
-                self.stop(instance_id)
-                self._set_status(
-                    instance_id,
-                    "failed",
-                    f"{instance_id} cannot run: missing environment for port "
-                    f"{configuration.port}",
-                )
-                changed = True
-                continue
-
-            # Local server
-            if configuration.bundled_library:
-                if configuration.environment_id is None:
-                    logger.debug(
-                        "mcp_registry_reconcile_standalone_bundled_server instance_id=%s "
-                        "skipping_environment_check=True",
-                        instance_id,
-                    )
-                if valid_environment_ids is not None:
-                    env_valid = (
-                        not configuration.environment_id
-                        or configuration.environment_id in valid_environment_ids
-                    )
-                else:
-                    env = (
-                        self._environment_lookup(configuration.environment_id)
-                        if configuration.environment_id
-                        else None
-                    )
-                    env_valid = not configuration.environment_id or env is not None
-
-                curated_paths = {
-                    entry.collection_path for entry in self._builtin_view.list_entries()
-                }
-                coll_valid = configuration.library_collection_path in curated_paths
-                if coll_valid and env_valid:
-                    continue
-                self.stop(instance_id)
-                missing = "built-in collection" if not coll_valid else "environment"
-                self._set_status(
-                    instance_id,
-                    "failed",
-                    f"{instance_id} cannot run: missing {missing} for port "
-                    f"{configuration.port}",
-                )
-                changed = True
-                continue
-
-            if configuration.library_id:
-                if configuration.environment_id is None:
-                    logger.debug(
-                        "mcp_registry_reconcile_standalone_library_server instance_id=%s "
-                        "library_id=%s skipping_environment_check=True",
-                        instance_id,
-                        configuration.library_id,
-                    )
-                if valid_environment_ids is not None:
-                    env_valid = (
-                        not configuration.environment_id
-                        or configuration.environment_id in valid_environment_ids
-                    )
-                else:
-                    env = (
-                        self._environment_lookup(configuration.environment_id)
-                        if configuration.environment_id
-                        else None
-                    )
-                    env_valid = not configuration.environment_id or env is not None
-
-                lib_valid = False
-                coll_valid = False
-                if self.library_service is not None:
-                    get_connection = getattr(self.library_service, "get_connection", None)
-                    if callable(get_connection):
-                        lib_valid = get_connection(configuration.library_id) is not None
-                    if lib_valid:
-                        coll_valid = self._ordinary_library_collection_resolves(
-                            configuration
-                        )
-
-                if lib_valid and coll_valid and env_valid:
-                    continue
-                if not lib_valid:
-                    missing = "library"
-                elif not coll_valid:
-                    missing = "library collection"
-                    logger.debug(
-                        "mcp_registry_ordinary_library_collection_unresolved "
-                        "instance_id=%s library_id=%s",
-                        instance_id,
-                        configuration.library_id,
-                    )
-                else:
-                    missing = "environment"
-                self.stop(instance_id)
-                self._set_status(
-                    instance_id,
-                    "failed",
-                    f"{instance_id} cannot run: missing {missing} for port "
-                    f"{configuration.port}",
-                )
-                changed = True
-                continue
-
-            if valid_collection_ids is not None:
-                coll_valid = (
-                    configuration.collection_id is not None
-                    and configuration.collection_id in valid_collection_ids
-                )
-            else:
-                coll_valid = (
-                    configuration.collection_id is not None
-                    and self._collection_lookup(configuration.collection_id) is not None
-                )
-
-            if valid_environment_ids is not None:
-                env_valid = (
-                    configuration.environment_id is not None
-                    and configuration.environment_id in valid_environment_ids
-                )
-            else:
-                env_valid = (
-                    configuration.environment_id is not None
-                    and self._environment_lookup(configuration.environment_id) is not None
-                )
-
-            if coll_valid and env_valid:
-                continue
-            self.stop(instance_id)
-            missing = "collection" if not coll_valid else "environment"
-            self._set_status(
-                instance_id,
-                "failed",
-                f"{instance_id} cannot run: missing {missing} for port "
-                f"{configuration.port}",
+            missing = self._unresolved_reference(
+                instance_id, configuration, valid_collection_ids, valid_environment_ids
             )
+            if missing is None:
+                continue
+            self._fail_unresolved_reference(instance_id, configuration, missing)
             changed = True
         return changed
+
+    def _unresolved_reference(
+        self,
+        instance_id: str,
+        configuration: McpServerConfiguration,
+        valid_collection_ids: set[str] | None,
+        valid_environment_ids: set[str] | None,
+    ) -> str | None:
+        """Return the missing reference label for one row, or None to keep it."""
+        if configuration.server_type == "proxy":
+            return self._proxy_unresolved_reference(configuration, valid_environment_ids)
+        if configuration.bundled_library:
+            return self._bundled_unresolved_reference(
+                instance_id, configuration, valid_environment_ids
+            )
+        if configuration.library_id:
+            return self._library_unresolved_reference(
+                instance_id, configuration, valid_environment_ids
+            )
+        return self._workspace_unresolved_reference(
+            configuration, valid_collection_ids, valid_environment_ids
+        )
+
+    def _proxy_unresolved_reference(
+        self,
+        configuration: McpServerConfiguration,
+        valid_environment_ids: set[str] | None,
+    ) -> str | None:
+        """Check a proxy row: only its optional environment is checked."""
+        if self._optional_environment_resolves(configuration, valid_environment_ids):
+            return None
+        return "environment"
+
+    def _bundled_unresolved_reference(
+        self,
+        instance_id: str,
+        configuration: McpServerConfiguration,
+        valid_environment_ids: set[str] | None,
+    ) -> str | None:
+        """Check a bundled-library row: optional environment and curated collection."""
+        if configuration.environment_id is None:
+            logger.debug(
+                "mcp_registry_reconcile_standalone_bundled_server instance_id=%s "
+                "skipping_environment_check=True",
+                instance_id,
+            )
+        env_valid = self._optional_environment_resolves(configuration, valid_environment_ids)
+        curated_paths = {
+            entry.collection_path for entry in self._builtin_view.list_entries()
+        }
+        coll_valid = configuration.library_collection_path in curated_paths
+        if coll_valid and env_valid:
+            return None
+        return "built-in collection" if not coll_valid else "environment"
+
+    def _library_unresolved_reference(
+        self,
+        instance_id: str,
+        configuration: McpServerConfiguration,
+        valid_environment_ids: set[str] | None,
+    ) -> str | None:
+        """Check an ordinary library row: environment, connection, then collection."""
+        if configuration.environment_id is None:
+            logger.debug(
+                "mcp_registry_reconcile_standalone_library_server instance_id=%s "
+                "library_id=%s skipping_environment_check=True",
+                instance_id,
+                configuration.library_id,
+            )
+        env_valid = self._optional_environment_resolves(configuration, valid_environment_ids)
+        lib_valid = self._library_connection_resolves(configuration)
+        coll_valid = False
+        if lib_valid:
+            coll_valid = self._ordinary_library_collection_resolves(configuration)
+        if lib_valid and coll_valid and env_valid:
+            return None
+        if not lib_valid:
+            return "library"
+        if not coll_valid:
+            logger.debug(
+                "mcp_registry_ordinary_library_collection_unresolved "
+                "instance_id=%s library_id=%s",
+                instance_id,
+                configuration.library_id,
+            )
+            return "library collection"
+        return "environment"
+
+    def _workspace_unresolved_reference(
+        self,
+        configuration: McpServerConfiguration,
+        valid_collection_ids: set[str] | None,
+        valid_environment_ids: set[str] | None,
+    ) -> str | None:
+        """Check a workspace row: collection and environment are both required."""
+        coll_valid = self._required_reference_resolves(
+            configuration.collection_id, valid_collection_ids, self._collection_lookup
+        )
+        env_valid = self._required_reference_resolves(
+            configuration.environment_id, valid_environment_ids, self._environment_lookup
+        )
+        if coll_valid and env_valid:
+            return None
+        return "collection" if not coll_valid else "environment"
+
+    def _optional_environment_resolves(
+        self,
+        configuration: McpServerConfiguration,
+        valid_environment_ids: set[str] | None,
+    ) -> bool:
+        """Return True when an optional environment is absent or still resolves."""
+        environment_id = configuration.environment_id
+        if not environment_id:
+            return True
+        if valid_environment_ids is not None:
+            return environment_id in valid_environment_ids
+        return self._environment_lookup(environment_id) is not None
+
+    @staticmethod
+    def _required_reference_resolves(
+        reference_id: str | None,
+        valid_ids: set[str] | None,
+        lookup: Callable[[str], object],
+    ) -> bool:
+        """Return True when a required reference is set and still resolves."""
+        if reference_id is None:
+            return False
+        if valid_ids is not None:
+            return reference_id in valid_ids
+        return lookup(reference_id) is not None
+
+    def _library_connection_resolves(self, configuration: McpServerConfiguration) -> bool:
+        """Return True when the library service still knows the row's library."""
+        if self.library_service is None:
+            return False
+        get_connection = getattr(self.library_service, "get_connection", None)
+        if not callable(get_connection):
+            return False
+        return get_connection(configuration.library_id) is not None
+
+    def _fail_unresolved_reference(
+        self,
+        instance_id: str,
+        configuration: McpServerConfiguration,
+        missing: str,
+    ) -> None:
+        """Stop the row's endpoint and mark it failed for the missing reference."""
+        self.stop(instance_id)
+        self._set_status(
+            instance_id,
+            "failed",
+            f"{instance_id} cannot run: missing {missing} for port "
+            f"{configuration.port}",
+        )
 
     def refresh_environment(self, environment_id: str) -> None:
         """Replace environment snapshots only for servers selecting that ID."""
