@@ -4,7 +4,9 @@
 # GitHub 6, GitLab 8).
 # PYPOST-1564: +30 for intentional proxy failure classification ERROR tests
 # (test_pypost_1564_failing_repro 26, test_mcp_proxy_error_classifier 4).
-baseline_error_count: 195
+# PYPOST-1723: +36 for intentional McpProcessSupervisor._monitor_loop ERROR tests
+# (test_mcp_monitor_loop_characterization 36; measured with --log-file-level=WARNING).
+baseline_error_count: 231
 error_margin: 5
 
 rules:
@@ -55,6 +57,21 @@ rules:
     message_prefix: mcp_operation_failed
   - logger: pypost.core.mcp_client_service
     message_prefix: mcp_operation_timeout
+
+  # pypost.core.mcp_process_supervisor (PYPOST-1723: monitor-loop transitions and
+  # callback errors; also emitted by the existing MCP process repro tests)
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_unexpected_exit
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_restart_exhausted
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_memory_exceeded
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_heartbeat_timeout
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_supervisor_restarting_callback_error
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_supervisor_unexpected_exit_callback_error
 
   # pypost.core.mcp_proxy_server_impl
   - logger: pypost.core.mcp_proxy_server_impl
