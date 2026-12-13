@@ -197,14 +197,19 @@ and the ratchet policy.
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
 planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
-into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 through PYPOST-1722 are Done;
-the other two are open. Scope, acceptance criteria, and dependencies are in the
+into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 through PYPOST-1723 are Done;
+PYPOST-1724 is open. Scope, acceptance criteria, and dependencies are in the
 [decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
 
 1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
    for `CC` / `ND`, first. In parallel,
    [PYPOST-1723](https://pypost.atlassian.net/browse/PYPOST-1723) adds characterization tests
-   for `_monitor_loop` (tests only); it should land before PYPOST-1647 starts.
+   for `_monitor_loop` (tests only). Done: `tests/test_mcp_monitor_loop_characterization.py`
+   (CH-01..CH-44) is in place before PYPOST-1647 starts; `_monitor_loop` stays `65` / `10`.
+   Follow-ups: [PYPOST-1735](https://pypost.atlassian.net/browse/PYPOST-1735) (a raising check
+   ends the monitor thread; pinned as a known defect) and
+   [PYPOST-1736](https://pypost.atlassian.net/browse/PYPOST-1736) (autorestart `:766` flake
+   under load).
 2. One child per function, in this order:
    [PYPOST-1718](https://pypost.atlassian.net/browse/PYPOST-1718) `resolve` (Done: measured
    `CC 4` / `ND 1`, was `79` / `5`; its helpers are registered at `CC <= 11`, `ND <= 3`),

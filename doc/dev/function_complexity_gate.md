@@ -165,8 +165,8 @@ The gate checks caps, not their history. Review enforces the policy:
 
 ## Refactoring a Registered Function
 
-The PYPOST-1648 children PYPOST-1718..PYPOST-1724 (PYPOST-1723 is tests only and owns no
-entry), and any other change that decomposes a registered function, update the registry in the
+The PYPOST-1648 children PYPOST-1718..PYPOST-1724 (PYPOST-1723, Done, is tests only and owns
+no entry), and any other change that decomposes a registered function, update the registry in the
 same change as the code. The `Target:` comment of each entry names the child that owns it:
 
 | Registry key (path omitted) | Owner |
@@ -176,7 +176,7 @@ same change as the code. The `Target:` comment of each entry names the child tha
 | `worker_main` and `worker_main.<locals>._send_ipc` | PYPOST-1720 (Done: `worker_main` `4 / 2`; `_send_ipc` closure removed, replaced by `_WorkerSession.send`) |
 | `MCPServerRegistry.reconcile_references` | PYPOST-1721 (Done: `reconcile_references` `3 / 2`; nine helpers `_unresolved_reference` .. `_fail_unresolved_reference` registered) |
 | `_McpServerEditor.__init__` | PYPOST-1722 (Done: `__init__` `1 / 0`; 17 helpers `_init_state` .. `_apply_initial_state` registered) |
-| `McpProcessSupervisor._monitor_loop` | PYPOST-1724 (after PYPOST-1723) |
+| `McpProcessSupervisor._monitor_loop` | PYPOST-1724 (open, after PYPOST-1647). PYPOST-1723 Done: characterization suite `tests/test_mcp_monitor_loop_characterization.py`, entry unchanged at `65 / 10` |
 
 Steps:
 

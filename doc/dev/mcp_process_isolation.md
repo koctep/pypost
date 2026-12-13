@@ -552,7 +552,9 @@ Default progression:
 
 ### Non-blocking deadline scheduling & monotonic timers
 
-The supervisor's `_monitor_loop` detects child termination every 100 ms without blocking:
+The supervisor's `_monitor_loop` detects child termination every 50 ms
+(`_monitor_stop.wait(0.05)`) without blocking. Its tick contract is pinned by
+[the characterization suite](#monitor-loop-characterization-suite-pypost-1723):
 
 1. When a running worker crashes, the supervisor checks whether `policy.enabled` is `True`
    and `retry_count < policy.max_retries`.
@@ -1006,6 +1008,7 @@ make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_ipc_protocol_version_repro.py -q
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_ipc_heartbeat_watchdog_repro.py -q"
 make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_process_stress_10x.py -v"
 make test PYTEST_ARGS="tests/test_mcp_multiserver_stress_10x.py"
+make test PYTEST_ARGS="tests/test_mcp_monitor_loop_characterization.py -q"
 ```
 
 Process-mode coverage: setting default/validation, crash isolation, variable isolation
@@ -1071,6 +1074,44 @@ verifies the 6 acceptance criteria:
    (`verify_all_rebound`) and zero `EADDRINUSE` collisions.
 5. Cross-platform Windows stop escalation verification: graceful stop escalating to forceful
    `TerminateProcess` verified in test simulation and GitHub Actions `windows-latest` CI.
+
+### Monitor loop characterization suite (PYPOST-1723)
+
+`tests/test_mcp_monitor_loop_characterization.py` (cases CH-01..CH-44, 60 items) pins
+`McpProcessSupervisor._monitor_loop` at the observable level, so lock discipline
+([PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647)) and the decomposition
+([PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724)) can refactor it safely. It uses
+no real process, socket, `/proc` read, or clock patch. What it pins:
+
+- **Per-record checks, in order:** within one tick (one `time.monotonic()` read, records in
+  insertion order under `_lock`) each record runs (1) retry-counter reset, (2) due restart,
+  (3) unexpected-exit reaping (`starting` → `failed`; `running` → restart or `failed`),
+  (4) RSS sampling and soft / hard limits, (5) heartbeat watchdog. A later check sees earlier
+  writes; CH-44 pins that check 4 runs before check 5.
+- **The 12 log sites:** full text, level, and order on logger
+  `pypost.core.mcp_process_supervisor` (site-to-case map:
+  [50-observability.md](../../ai-tasks/PYPOST-1723/50-observability.md)).
+- **Fan-out order after the lock:** reader stops, then restarting callbacks, then
+  unexpected-exit callbacks, then `mcp-restart-<id>` threads, each in queue order. A raising
+  callback is logged with its traceback and the rest still run.
+- **Kill escalation:** iff alive `terminate()`, `join(0.2)`, then iff still alive `kill()`,
+  `join(0.2)`; the exitcode is read after the escalation.
+
+Driver: 40 of the 44 cases run in sync mode. The constructor thread is stopped, `_monitor_stop`
+is replaced by a `TickBudget(n)`, and the test calls `_monitor_loop()` itself, one manual tick per
+budget unit. A `NowProbe` worker reads each tick's `now` from `last_rss_sample_at` for exact
+boundaries. The other cases run the real `mcp-process-supervisor` thread with bounded event
+waits. The seams the suite uses (`_monitor_loop`, `_monitor_stop`, `_monitor_thread`,
+`_workers`, `_lock`, `_WorkerRecord`, `_attempt_restart`) are the contract PYPOST-1724 keeps.
+
+Known defect (FR-14, pinned as-is by CH-42 / CH-43): an exception raised inside a tick (for
+example from `rss_sampler` or `is_alive()`) ends the monitor thread, and callbacks queued in
+that tick are lost.
+[PYPOST-1735](https://pypost.atlassian.net/browse/PYPOST-1735) tracks the fix, which flips
+these two tests. The suite's ERROR lines are covered by six supervisor rules in
+`tests/expected_log_allowlist.yaml`. Design and mutation matrix:
+[20-architecture.md](../../ai-tasks/PYPOST-1723/20-architecture.md),
+[25-failing-repro.md](../../ai-tasks/PYPOST-1723/25-failing-repro.md).
 
 ---
 
