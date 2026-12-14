@@ -722,7 +722,11 @@ For complete architectural details and sequence diagrams, see the dedicated deve
 In [`MCPServerRegistry`](file:///home/src/pypost/core/mcp_server_registry.py), each registered endpoint configuration maps to an independent [`MCPServerManager`](file:///home/src/pypost/core/qt/mcp_server.py) and [`MCPServerImpl`](file:///home/src/pypost/core/mcp_server_impl.py).
 
 - **Independent Worker Threads**: Every server runs its own `uvicorn.Server` instance within a dedicated daemon thread and private `asyncio` event loop.
-- **Reentrancy Protection**: State transitions, reconfigurations, and deletions are synchronized via `_reconfiguration_lock` (`threading.RLock()`), preventing deadlocks during concurrent operations.
+- **Reentrancy Protection**: In process mode, state transitions, reconfigurations, and
+  deletions on one instance are serialized by the re-entrant per-instance
+  `InstanceOperationGate`; in thread mode it serializes only the stop claim, `remove`, and
+  reconfiguration commit / rollback. `_reconfiguration_lock` (`threading.RLock()`) guards only registry state and is released
+  before blocking calls and emits ([Lock Discipline](lock_discipline.md), PYPOST-1647).
 - **Deep-Copy Isolation**: Configurations and collection payloads are cloned using `model_copy(deep=True)` before reaching server managers, preventing mutable data leaks.
 
 ### 2. Parallel Startup with Barrier Synchronization

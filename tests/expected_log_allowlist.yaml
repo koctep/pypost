@@ -6,7 +6,12 @@
 # (test_pypost_1564_failing_repro 26, test_mcp_proxy_error_classifier 4).
 # PYPOST-1723: +36 for intentional McpProcessSupervisor._monitor_loop ERROR tests
 # (test_mcp_monitor_loop_characterization 36; measured with --log-file-level=WARNING).
-baseline_error_count: 231
+# PYPOST-1647: +18 for intentional lock-discipline ERROR tests
+# (test_mcp_supervisor_lock_discipline 10, test_mcp_registry_lock_discipline 6,
+# test_env_presenter_lock_discipline 2; measured with --log-file-level=WARNING).
+# PYPOST-1647 Step 6: +1 for the gate's contained deferred-effect error
+# (test_mcp_registry_lock_discipline test_gate_defers_logs_and_contains_effect_error).
+baseline_error_count: 250
 error_margin: 5
 
 rules:
@@ -72,6 +77,21 @@ rules:
     message_prefix: mcp_supervisor_restarting_callback_error
   - logger: pypost.core.mcp_process_supervisor
     message_prefix: mcp_supervisor_unexpected_exit_callback_error
+  # PYPOST-1647: restart spawn failure (FR-S6 path) and a contained fault in a deferred
+  # kill reap (test_mcp_supervisor_lock_discipline S4, S5, S6)
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_restart_process_start_failed
+  - logger: pypost.core.mcp_process_supervisor
+    message_prefix: mcp_worker_condemned_reap_error
+
+  # pypost.core.mcp_server_registry (PYPOST-1647: worker unexpected-exit callback,
+  # immediate or deferred; test_mcp_registry_lock_discipline R5-R7, R12, R13)
+  - logger: pypost.core.mcp_server_registry
+    message_prefix: mcp_registry_unexpected_child_exit
+  # PYPOST-1647 Step 6: a deferred worker event's effect raised; the batch goes on
+  # (test_mcp_registry_lock_discipline test_gate_defers_logs_and_contains_effect_error)
+  - logger: pypost.core.mcp_server_registry
+    message_prefix: mcp_registry_deferred_worker_event_error
 
   # pypost.core.mcp_proxy_server_impl
   - logger: pypost.core.mcp_proxy_server_impl
@@ -133,6 +153,12 @@ rules:
     message_prefix: environment_value_encrypt_failed
   - logger: pypost.ui.presenters.env_presenter
     message_prefix: storage_save_failed
+  # PYPOST-1647: the storage callbacks log on the lifecycle module's logger
+  # (test_env_presenter_lock_discipline E3)
+  - logger: pypost.ui.presenters.env_presenter_lifecycle
+    message_prefix: storage_save_failed
+  - logger: pypost.ui.presenters.env_presenter_lifecycle
+    message_prefix: storage_load_failed
   - logger: pypost.fixtures.agent_e2e_seed
     message_prefix: agent_e2e_seed_failed
 

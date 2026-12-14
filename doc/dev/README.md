@@ -40,6 +40,7 @@ conventions.
 1. [Presenter Architecture and Interaction Model (PYPOST-1082)](presenter_architecture.md)
 1. [Uniform Presenter Teardown Contract (PYPOST-1256)](presenter_teardown.md)
 1. [Zombie Thread Registry and Reaper (PYPOST-1523)](zombie_thread_registry.md)
+1. [Lock Discipline: Snapshot-Then-Act (PYPOST-1647)](lock_discipline.md)
 1. [Dual Runtime Distribution Modes and Headless Daemon (PYPOST-1046, PYPOST-1269)](daemon.md)
 
 ### Audits

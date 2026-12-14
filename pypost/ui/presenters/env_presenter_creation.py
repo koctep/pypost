@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pypost.core.environment_creation import EnvironmentCreationCompletion
 from pypost.models.models import Environment
+from pypost.ui.presenters.env_presenter_lifecycle import execute_save, plan_save
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +18,11 @@ if TYPE_CHECKING:
 def create_workspace_environment(
     presenter: EnvPresenter, candidate: Environment, completion: EnvironmentCreationCompletion
 ) -> bool:
-    """Admit one copy and publish it only after its own durable save succeeds."""
+    """Admit one copy and publish it only after its own durable save succeeds.
+
+    Admission, staging and the save snapshot are taken under the presenter lock; the save
+    and the completion callback run after it is released (PYPOST-1647 FR-E1, FR-E2).
+    """
     with presenter._lifecycle_lock:
         reason = (
             "teardown" if presenter._admission_closed() else
@@ -44,35 +49,49 @@ def create_workspace_environment(
             "workspace_environment_creation_admitted env_id=%s sequence=%d existing_count=%d",
             candidate.id, presenter._creation_sequence, len(presenter._environments),
         )
-        try:
-            admitted = presenter._save_environments(
-                update_sequences=(
-                    (presenter._creation_sequence,) if presenter._encryption_enabled() else ()
-                )
-            )
-        except Exception:
-            presenter._finish_environment_creation("failed")
-            return True
-        if not admitted:
+        plan = plan_save(
+            presenter,
+            (presenter._creation_sequence,) if presenter._encryption_enabled() else (),
+            False,
+        )
+        if plan is None:
             presenter._staged_environment = None
             presenter._creation_completion = None
             return False
-        if not presenter._encryption_enabled():
-            presenter._finish_environment_creation("persisted")
+    try:
+        execute_save(presenter, plan)
+    except Exception:
+        presenter._finish_environment_creation("failed")
         return True
+    if not plan.encrypted:
+        presenter._finish_environment_creation("persisted")
+    return True
+
+
+def _claim_staged_environment(
+    presenter: EnvPresenter, outcome: str
+) -> tuple[Environment, EnvironmentCreationCompletion] | None:
+    """Claim the staged copy and its completion exactly once, under the presenter lock."""
+    with presenter._lifecycle_lock:
+        candidate = presenter._staged_environment
+        completion = presenter._creation_completion
+        if candidate is None or completion is None:
+            return None
+        presenter._staged_environment = None
+        presenter._creation_completion = None
+        if outcome == "persisted":
+            presenter._environments.append(candidate)
+            if not presenter._admission_closed():
+                presenter._env_selector.addItem(candidate.name, candidate)
+        return candidate, completion
 
 
 def finish_environment_creation(presenter: EnvPresenter, outcome: str) -> None:
-    candidate = presenter._staged_environment
-    completion = presenter._creation_completion
-    if candidate is None or completion is None:
+    claimed = _claim_staged_environment(presenter, outcome)
+    if claimed is None:
         return
-    presenter._staged_environment = None
-    presenter._creation_completion = None
+    candidate, completion = claimed
     if outcome == "persisted":
-        presenter._environments.append(candidate)
-        if not presenter._admission_closed():
-            presenter._env_selector.addItem(candidate.name, candidate)
         logger.info(
             "workspace_environment_creation_succeeded env_id=%s sequence=%d count=%d",
             candidate.id, presenter._creation_sequence, len(presenter._environments),

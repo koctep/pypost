@@ -55,6 +55,9 @@ class EnvironmentStorageGateway(QObject):
         self._teardown_started = False
         self._teardown_result: TeardownResult | None = None
         self._last_failure: object | None = None
+        # True from detaching a finished worker until its pending operation is claimed
+        # (PYPOST-1647 FR-E4): the finish wait runs without the lock in between.
+        self._finishing = False
 
     def is_busy(self) -> bool:
         with self._lifecycle_lock:
@@ -64,9 +67,14 @@ class EnvironmentStorageGateway(QObject):
         with self._lifecycle_lock:
             return (
                 self._worker is not None
+                or self._finishing
                 or self._pending_load
                 or self._pending_save is not None
             )
+
+    def _worker_busy(self) -> bool:
+        """Whether a new operation must queue; the caller holds the lifecycle lock."""
+        return self._finishing or (self._worker is not None and self._worker.isRunning())
 
     def wait_idle(self, timeout_ms: int = 30000) -> bool:
         from PySide6.QtCore import QCoreApplication, QElapsedTimer
@@ -89,6 +97,10 @@ class EnvironmentStorageGateway(QObject):
                 app.processEvents()
             elif self._worker is not None:
                 self._worker.wait(10)
+            else:
+                # No worker to wait on (for example a finish in progress on another
+                # thread, PYPOST-1647 `_finishing`): poll at a bounded cadence, not a spin.
+                time.sleep(0.01)
         logger.info(
             "environment_storage_gateway_wait_idle_completed elapsed_ms=%d",
             timer.elapsed(),
@@ -103,7 +115,7 @@ class EnvironmentStorageGateway(QObject):
                     self, "admission_rejected", metrics=self._metrics
                 )
                 return
-            if self._worker is not None and self._worker.isRunning():
+            if self._worker_busy():
                 self._pending_load = True
                 logger.debug("environment_storage_gateway_load_queued")
                 return
@@ -125,7 +137,7 @@ class EnvironmentStorageGateway(QObject):
                 )
                 return
             snapshot = [env.model_copy(deep=True) for env in environments]
-            if self._worker is not None and self._worker.isRunning():
+            if self._worker_busy():
                 coalesced = self._pending_save_sequences
                 self._pending_save = snapshot
                 self._pending_save_sequences = tuple(update_sequences)
@@ -133,8 +145,9 @@ class EnvironmentStorageGateway(QObject):
             else:
                 self._start_operation("save", snapshot, tuple(update_sequences))
             self._terminal_save_sequences.update(coalesced)
-            for sequence in coalesced:
-                self._emit_save_outcome(sequence, "coalesced_into_newer_save")
+        # Emitted after release: the presenter's disposition slots run without L4 (FR-E3).
+        for sequence in coalesced:
+            self._emit_save_outcome(sequence, "coalesced_into_newer_save")
 
     def discard_pending_environment(self, environment_id: str) -> None:
         """Remove a failed staged copy without changing queued update dispositions."""
@@ -266,20 +279,43 @@ class EnvironmentStorageGateway(QObject):
             return self._teardown_result
 
     def _on_worker_finished(self) -> None:
+        """Detach under the lock, wait without it, then claim the pending operation once."""
+        finished, pending_flags = self._detach_finished_worker()
+        try:
+            self._wait_finished_worker(finished, pending_flags)
+        finally:
+            self._start_pending_operation()
+
+    def _detach_finished_worker(
+        self,
+    ) -> tuple[EnvironmentStorageWorker | None, tuple[bool, bool]]:
+        """Under the lock: take the worker, set ``_finishing``, snapshot the pending flags."""
         with self._lifecycle_lock:
             finished = self._worker
             self._worker = None
             self._active_save_sequences = ()
-            if finished is not None:
-                finished.deleteLater()
-                if not finished.wait(_WORKER_FINISH_WAIT_MS):
-                    logger.warning(
-                        "environment_storage_gateway_worker_finish_wait_timeout "
-                        "wait_ms=%d pending_save=%s pending_load=%s",
-                        _WORKER_FINISH_WAIT_MS,
-                        self._pending_save is not None,
-                        self._pending_load,
-                    )
+            self._finishing = True
+            return finished, (self._pending_save is not None, self._pending_load)
+
+    def _wait_finished_worker(
+        self, finished: EnvironmentStorageWorker | None, pending_flags: tuple[bool, bool]
+    ) -> None:
+        """Wait for the detached worker's thread with no lock held (FR-E4)."""
+        if finished is None:
+            return
+        finished.deleteLater()
+        if not finished.wait(_WORKER_FINISH_WAIT_MS):
+            logger.warning(
+                "environment_storage_gateway_worker_finish_wait_timeout "
+                "wait_ms=%d pending_save=%s pending_load=%s",
+                _WORKER_FINISH_WAIT_MS,
+                *pending_flags,
+            )
+
+    def _start_pending_operation(self) -> None:
+        """Under the lock: clear ``_finishing`` and start the queued operation, if any."""
+        with self._lifecycle_lock:
+            self._finishing = False
             if self._pending_save is not None:
                 pending = self._pending_save
                 pending_sequences = self._pending_save_sequences

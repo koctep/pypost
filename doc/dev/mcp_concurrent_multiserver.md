@@ -110,10 +110,13 @@ flowchart TD
 
 - **Instance-Level Isolation**: Each server endpoint maintains its own dedicated worker thread
   running a `uvicorn.Server` instance with its own private `asyncio` event loop.
-- **Reentrancy Protection (`_reconfiguration_lock`)**: The registry protects transactional
-  configuration updates, atomic manager swaps, and cleanup routines with a reentrant
-  `threading.RLock`. Read access to server statuses and configurations is designed to avoid
-  holding the lock during blocking I/O or network calls.
+- **Reentrancy Protection (`_reconfiguration_lock`)**: The registry protects registry maps
+  (configurations, managers, runners, pending reconfigurations) with a reentrant
+  `threading.RLock`, held only for short claims. In process mode, start / stop / reconfigure on one instance are
+  serialized by the per-instance `InstanceOperationGate` (re-entrant on the owning thread); in
+  thread mode the gate serializes only the stop claim, `remove`, and reconfiguration commit /
+  rollback. Blocking I/O, joins, and status emits run with the lock released (PYPOST-1647,
+  [Lock Discipline](lock_discipline.md)).
 - **Deep-Copy Isolation**: Collection data models, requests, and variable mappings are deep-copied
   (`model_copy(deep=True)`) before instantiating or starting an `MCPServerManager`. No shared
   mutable data structures cross server boundaries.

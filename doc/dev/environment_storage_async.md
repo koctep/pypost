@@ -61,11 +61,19 @@ flowchart TD
 
 When the worker emits `QThread.finished`, `_on_worker_finished`:
 
-1. Captures the finished worker and clears `self._worker`.
+1. Captures the finished worker, clears `self._worker`, and sets `_finishing`, under
+   `_lifecycle_lock` (`_detach_finished_worker`).
 2. Calls `deleteLater()` then a short `wait(100)` (`_WORKER_FINISH_WAIT_MS`) so native
-   post-`finished` cleanup completes before Python GC can destroy the `QThread`.
-3. Drains pending save/load by starting a **new** worker (coalescing / queue semantics
+   post-`finished` cleanup completes before Python GC can destroy the `QThread`. This wait and
+   its timeout warning run **without** the lock (PYPOST-1647).
+3. In a `finally`, under the lock, clears `_finishing` and drains pending save/load by starting
+   a **new** worker exactly once (`_start_pending_operation`; coalescing / queue semantics
    unchanged).
+
+While `_finishing` is set, `has_pending_work()` reports busy and `load_async` / `save_async`
+queue, so a request in the gap coalesces into the next worker. `save_async` emits
+`coalesced_into_newer_save` after leaving the lock. See
+[Lock Discipline](lock_discipline.md#gateway-finish-without-the-lock).
 
 Dropping the only Python ref without `deleteLater` / short `wait` caused segfaults under
 rapid churn + GC (H3). Do not use unbounded `wait()` on the GUI thread. The same pattern
@@ -128,6 +136,11 @@ Signals (main thread via queued connections):
 | `environments_loaded` | Emitted after load UI refresh (sync and async paths) |
 | `wait_storage_idle()` | Delegates to gateway; used before applying encryption settings |
 | `_pending_env_manager_refresh` | Defers `_on_env_changed` until async reload after env manager close |
+
+Presenter storage I/O, emits, and the error dialog run outside `EnvPresenter._lifecycle_lock`
+(PYPOST-1647): `plan_save` takes the admission decision and a deep-copied snapshot under the
+lock, and `execute_save` persists it after release. Both run on the GUI thread, in the same call;
+see [Lock Discipline](lock_discipline.md#save-plan-then-execute) for the ordering invariant.
 
 Save failure handler shows `QMessageBox.warning` with the exception message. Load failures that
 reach the gateway apply an empty environment list and still emit `environments_loaded` so startup
