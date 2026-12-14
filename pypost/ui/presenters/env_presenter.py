@@ -234,17 +234,7 @@ class EnvPresenter(QObject):
 
     def load_environments(self) -> None:
         """Loads from storage, populates combo, emits current vars."""
-        with self._lifecycle_lock:
-            if self._admission_closed():
-                logger.info("environment_load_rejected reason=teardown")
-                return
-            if self._encryption_enabled():
-                logger.info("environment_storage_async_load_dispatched")
-                self._storage_gateway.load_async()
-                return
-            environments = self._storage.load_environments()
-            self._apply_loaded_environments(environments)
-            self.environments_loaded.emit()
+        env_presenter_lifecycle.load_environments(self)
 
     def _encryption_enabled(self) -> bool:
         return resolve_encryption_enabled(self._settings)
@@ -255,33 +245,9 @@ class EnvPresenter(QObject):
         update_sequences: tuple[int, ...] = (),
         accepted_during_teardown: bool = False,
     ) -> bool:
-        with self._lifecycle_lock:
-            if self._admission_closed() and not accepted_during_teardown:
-                logger.info("environment_save_rejected reason=teardown")
-                return False
-            snapshot = list(self._environments)
-            if self._staged_environment is not None:
-                snapshot.append(self._staged_environment)
-            if self._encryption_enabled():
-                logger.info(
-                    "environment_storage_async_save_dispatched count=%d",
-                    len(self._environments),
-                )
-                self._storage_gateway.save_async(
-                    snapshot,
-                    update_sequences=update_sequences,
-                    accepted_during_teardown=accepted_during_teardown,
-                )
-                return True
-            try:
-                self._storage.save_environments(snapshot)
-            except Exception:
-                for sequence in update_sequences:
-                    self.environment_update_disposition.emit(sequence, "failed")
-                raise
-            for sequence in update_sequences:
-                self.environment_update_disposition.emit(sequence, "persisted")
-            return True
+        return env_presenter_lifecycle.save_environments(
+            self, update_sequences, accepted_during_teardown
+        )
 
     def _apply_loaded_environments(self, environments: list[Environment]) -> None:
         env_presenter_lifecycle.apply_loaded_environments(self, environments)
@@ -311,35 +277,7 @@ class EnvPresenter(QObject):
         accepted_during_teardown: bool = False,
     ) -> None:
         """Merges post-request variable updates into current env."""
-        with self._lifecycle_lock:
-            if self._admission_closed() and not accepted_during_teardown:
-                logger.info("environment_update_rejected reason=teardown")
-                if sequence is not None:
-                    self.environment_update_disposition.emit(
-                        sequence, "rejected_after_cutoff"
-                    )
-                return
-            selected = self._env_selector.currentData()
-            if isinstance(selected, Environment):
-                logger.info(
-                    "env_variables_updated_from_script env_id=%s env_name=%s var_count=%d",
-                    selected.id,
-                    selected.name,
-                    len(vars),
-                )
-                selected.variables.update(vars)
-                if not self._save_environments(
-                    update_sequences=() if sequence is None else (sequence,),
-                    accepted_during_teardown=accepted_during_teardown,
-                ):
-                    return
-                if accepted_during_teardown:
-                    return
-                logger.debug("environment_updated_emitted env_id=%s source=script", selected.id)
-                self.environment_updated.emit(selected.id)
-                self._on_env_changed(self._env_selector.currentIndex())
-            elif sequence is not None:
-                self.environment_update_disposition.emit(sequence, "failed")
+        env_presenter_lifecycle.on_env_update(self, vars, sequence, accepted_during_teardown)
 
     def accept_accepted_env_update(self, variables: dict, sequence: int) -> None:
         """Persist a request update accepted before the root shutdown cutoff."""

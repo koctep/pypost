@@ -191,6 +191,12 @@ accepted sequence IDs with `persisted`, `coalesced_into_newer_save`, `failed`, o
 The legacy `load_completed`, `load_failed`, `save_completed`, and `save_failed` signal signatures
 remain unchanged.
 
+The admission decision and the save snapshot are taken under the presenter lifecycle lock; the
+storage I/O, emits, and dialogs run after it is released (PYPOST-1647). A save admitted before
+the cut-off may still be rejected by a gateway teardown that starts between the lock release and
+`save_async`; both run on the GUI thread with no event pumping in between, so this is accepted
+(K3). See [Lock Discipline](lock_discipline.md).
+
 Environment load/save signals can be delivered after a timeout because the underlying worker may
 finish later. The presenter fence suppresses the UI callback, and the gateway keeps the original
 incomplete result terminal. Storage failures that reach an open presenter retain the existing error

@@ -289,6 +289,12 @@ Under PYPOST-1434, the lock window in `MCPServerRegistry.stop(instance_id)` is s
 This critical narrowing enables multiple worker threads to execute `stop()` concurrently without
 blocking on registry locks during shutdown joins.
 
+PYPOST-1647 extends this to every lifecycle operation in both modes: process `start` / `stop` /
+`reconfigure`, `remove`, and reconfiguration commit / rollback are serialized per instance by
+`InstanceOperationGate`, and `_reconfiguration_lock` is held only by short claim helpers. Runner
+calls, liveness reads, `_set_status` and `reconfiguration_finished` run with the lock released.
+See [Lock Discipline](lock_discipline.md).
+
 ##### Concurrent Teardown in `MCPServerRegistry.stop_all()`
 
 `MCPServerRegistry.stop_all(*, timeout: float = 10.0, max_workers: int | None = None) -> None`
@@ -308,6 +314,11 @@ provides bounded parallel teardown across all registered, manager-backed, and pe
   handling, recording errors in a thread-safe `errors` dictionary and logging
   `mcp_registry_concurrent_teardown_error` with full stack traces. An unhandled exception or crash
   in one server manager never prevents remaining servers from stopping.
+- **Caller-Owned Instances (PYPOST-1647)**: ids whose gate the calling thread owns (a slot on
+  that thread's own operation emit called `stop_all`) are stopped inline, re-entrantly, after the
+  other ids are submitted and before the join wait; a pool thread would otherwise wait on the
+  caller's gate until the timeout. See
+  [Lock Discipline](lock_discipline.md#stop_all-and-caller-owned-instances-k5).
 
 #### Structured Errno Normalization and OS Port Preflight Error Classification (PYPOST-1436)
 

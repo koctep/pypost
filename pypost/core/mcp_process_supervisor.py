@@ -10,7 +10,7 @@ import time
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, TypeVar
 
 from pypost.core.mcp_activity_log import McpActivityEntry
 from pypost.core.mcp_worker_ipc import (
@@ -30,6 +30,7 @@ from pypost.models.settings import (
 logger = logging.getLogger(__name__)
 
 WorkerState = Literal["starting", "running", "failed", "stopped"]
+_T = TypeVar("_T")
 
 
 class McpAdmissionError(ValueError):
@@ -74,6 +75,13 @@ class _WorkerSpawnSpec:
     timeout: float = 30.0
 
 
+def _set_event() -> threading.Event:
+    """A new event that is already set (``_WorkerRecord.reaped``: no reap pending)."""
+    event = threading.Event()
+    event.set()
+    return event
+
+
 @dataclass
 class _WorkerRecord:
     instance_id: str
@@ -97,6 +105,87 @@ class _WorkerRecord:
     last_heartbeat_pong_at: float = 0.0
     pending_heartbeat_nonce: str | None = None
     pending_heartbeat_sent_at: float = 0.0
+    # Cleared while a kill decided under the lock is still running after its release;
+    # state readers wait for it, so they never see the decision before the reap (PYPOST-1647).
+    reaped: threading.Event = field(default_factory=_set_event)
+
+
+def _escalate_kill(process: Any) -> None:
+    """Terminate, then kill, a condemned worker process; any error is swallowed."""
+    try:
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=0.2)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=0.2)
+    except Exception:
+        pass
+
+
+@dataclass
+class _ExitSlot:
+    """Exitcode of a worker for the tick fan-out, filled after any kill escalation.
+
+    ``log`` is a ``(level, format, args)`` line whose last argument, the exitcode, is
+    appended once the slot is filled (PYPOST-1647 FR-S3).
+    """
+
+    value: int | None = None
+    log: tuple[int, str, tuple[Any, ...]] | None = None
+
+
+class _CondemnedProcesses:
+    """Kill escalations decided under the supervisor lock, run after it is released.
+
+    Enter it before the lock (``with condemned, lock:``) so ``__exit__`` runs once the lock
+    is free, on a normal exit and on a raise (PYPOST-1647 FR-S1, FR-S5). It never suppresses
+    an exception.
+    """
+
+    def __init__(self) -> None:
+        self._queue: list[tuple[Any, _ExitSlot, threading.Event]] = []
+
+    def __enter__(self) -> _CondemnedProcesses:
+        return self
+
+    def add(self, process: Any, reaped: threading.Event) -> _ExitSlot:
+        """Queue ``process`` for escalation; return the slot that receives its exitcode.
+
+        ``reaped`` is cleared now (under the lock) and set once the escalation is done.
+        """
+        reaped.clear()
+        slot = _ExitSlot()
+        self._queue.append((process, slot, reaped))
+        return slot
+
+    def __exit__(self, *exc_info: object) -> None:
+        try:
+            for process, slot, reaped in self._queue:
+                _reap_condemned(process, slot, reaped)
+        finally:
+            # Never leave a reader waiting, whatever escaped above.
+            for _process, _slot, reaped in self._queue:
+                reaped.set()
+
+
+def _reap_condemned(process: Any, slot: _ExitSlot, reaped: threading.Event) -> None:
+    """Escalate one condemned process, fill its slot, log its line, then release readers.
+
+    An error is logged and contained, so the remaining queued kills still run (FR-S5).
+    """
+    try:
+        _escalate_kill(process)
+        slot.value = process.exitcode
+        if slot.log is not None:
+            level, fmt, args = slot.log
+            logger.log(level, fmt, *args, slot.value)
+    except Exception:
+        logger.exception(
+            "mcp_worker_condemned_reap_error pid=%s", getattr(process, "pid", None)
+        )
+    finally:
+        reaped.set()
 
 
 class McpProcessSupervisor:
@@ -397,21 +486,40 @@ class McpProcessSupervisor:
         self._send(instance_id, make_message(opcode))  # type: ignore[arg-type]
 
     def is_alive(self, instance_id: str) -> bool:
-        with self._lock:
-            record = self._workers.get(instance_id)
-            if record is None:
-                return False
-            return bool(record.process.is_alive())
+        return self._read_reaped(
+            instance_id, lambda record: record is not None and bool(record.process.is_alive())
+        )
 
     def state(self, instance_id: str) -> WorkerState | None:
-        with self._lock:
-            record = self._workers.get(instance_id)
-            return None if record is None else record.state
+        return self._read_reaped(
+            instance_id, lambda record: None if record is None else record.state
+        )
 
     def last_error(self, instance_id: str) -> str | None:
-        with self._lock:
-            record = self._workers.get(instance_id)
-            return None if record is None else record.last_error
+        return self._read_reaped(
+            instance_id, lambda record: None if record is None else record.last_error
+        )
+
+    def _read_reaped(
+        self, instance_id: str, read: Callable[[_WorkerRecord | None], _T]
+    ) -> _T:
+        """Apply ``read`` under the lock once no kill decided for the record is pending.
+
+        The monitor decides a kill under the lock and reaps after releasing it. As when the
+        kill ran under the lock, a reader never sees that decision with the process still
+        alive: it waits, without the lock, for the bounded escalation (PYPOST-1647).
+
+        Must not run on the monitor thread between ``_CondemnedProcesses.add`` and its
+        ``__exit__`` (for example from a memory sampler): it would wait for its own reap.
+        Callers should not hold the registry lock either, so the wait never stalls it.
+        """
+        while True:
+            with self._lock:
+                record = self._workers.get(instance_id)
+                if record is None or record.reaped.is_set():
+                    return read(record)
+                reaped = record.reaped
+            reaped.wait()
 
     def stop_worker(
         self,
@@ -744,12 +852,13 @@ class McpProcessSupervisor:
         """Watch child liveness, reset windows, and backoff retries."""
         while not self._monitor_stop.wait(0.05):
             now = time.monotonic()
-            unexpected: list[tuple[str, int | None]] = []
-            restarting_events: list[tuple[str, int, float, int | None]] = []
+            unexpected: list[tuple[str, _ExitSlot]] = []
+            restarting_events: list[tuple[str, int, float, _ExitSlot]] = []
             restart_attempts: list[_WorkerRecord] = []
             readers_to_stop: list[_WorkerRecord] = []
 
-            with self._lock:
+            # Kills decided under the lock run in __exit__, after the lock is released.
+            with _CondemnedProcesses() as condemned, self._lock:
                 for instance_id, record in list(self._workers.items()):
                     # 1. Reset window check for running workers
                     if (
@@ -790,6 +899,7 @@ class McpProcessSupervisor:
                         and not record.process.is_alive()
                     ):
                         exitcode = record.process.exitcode
+                        exit_slot = _ExitSlot(exitcode)
                         if record.state == "starting":
                             # Initial start failure (FR7)
                             record.state = "failed"
@@ -838,7 +948,7 @@ class McpProcessSupervisor:
                                         record.process.pid,
                                         exitcode,
                                     )
-                                unexpected.append((instance_id, exitcode))
+                                unexpected.append((instance_id, exit_slot))
                                 readers_to_stop.append(record)
                             else:
                                 record.retry_count += 1
@@ -865,7 +975,7 @@ class McpProcessSupervisor:
                                         instance_id,
                                         record.retry_count,
                                         delay_s,
-                                        exitcode,
+                                        exit_slot,
                                     )
                                 )
                                 readers_to_stop.append(record)
@@ -924,18 +1034,9 @@ class McpProcessSupervisor:
                                     record.restarting = False
                                     record.cancel_event.set()
                                     record.next_retry_deadline = None
-                                    proc_to_kill = record.process
-                                    try:
-                                        if proc_to_kill.is_alive():
-                                            proc_to_kill.terminate()
-                                            proc_to_kill.join(timeout=0.2)
-                                            if proc_to_kill.is_alive():
-                                                proc_to_kill.kill()
-                                                proc_to_kill.join(timeout=0.2)
-                                    except Exception:
-                                        pass
+                                    exit_slot = condemned.add(record.process, record.reaped)
                                     readers_to_stop.append(record)
-                                    unexpected.append((instance_id, proc_to_kill.exitcode))
+                                    unexpected.append((instance_id, exit_slot))
 
                     # 5. Active HEARTBEAT watchdog checks
                     if (
@@ -957,22 +1058,12 @@ class McpProcessSupervisor:
                                 record.process.pid,
                                 self._heartbeat_policy.timeout_s,
                             )
-                            proc_to_kill = record.process
-                            try:
-                                if proc_to_kill.is_alive():
-                                    proc_to_kill.terminate()
-                                    proc_to_kill.join(timeout=0.2)
-                                    if proc_to_kill.is_alive():
-                                        proc_to_kill.kill()
-                                        proc_to_kill.join(timeout=0.2)
-                            except Exception:
-                                pass
+                            exit_slot = condemned.add(record.process, record.reaped)
                             record.pending_heartbeat_nonce = None
                             record.pending_heartbeat_sent_at = 0.0
                             record.last_error = (
                                 f"heartbeat timeout ({self._heartbeat_policy.timeout_s}s)"
                             )
-                            exitcode = proc_to_kill.exitcode
                             if (
                                 self._restart_policy.enabled
                                 and record.retry_count < self._restart_policy.max_retries
@@ -986,22 +1077,25 @@ class McpProcessSupervisor:
                                 record.state = "starting"
                                 record.cancel_event.clear()
                                 record.started_event.clear()
-                                logger.info(
+                                # Logged after the kill, with the exitcode appended (FR-S3).
+                                exit_slot.log = (
+                                    logging.INFO,
                                     "mcp_worker_restart_scheduled instance_id=%s attempt=%d "
                                     "max_retries=%d delay_s=%.2f exitcode=%s "
                                     "reason=heartbeat_timeout",
-                                    instance_id,
-                                    record.retry_count,
-                                    self._restart_policy.max_retries,
-                                    delay_s,
-                                    exitcode,
+                                    (
+                                        instance_id,
+                                        record.retry_count,
+                                        self._restart_policy.max_retries,
+                                        delay_s,
+                                    ),
                                 )
                                 restarting_events.append(
                                     (
                                         instance_id,
                                         record.retry_count,
                                         delay_s,
-                                        exitcode,
+                                        exit_slot,
                                     )
                                 )
                                 readers_to_stop.append(record)
@@ -1014,15 +1108,17 @@ class McpProcessSupervisor:
                                     self._restart_policy.enabled
                                     and record.retry_count >= self._restart_policy.max_retries
                                 ):
-                                    logger.error(
+                                    exit_slot.log = (
+                                        logging.ERROR,
                                         "mcp_worker_restart_exhausted instance_id=%s "
                                         "attempts=%d max_retries=%d exitcode=%s",
-                                        instance_id,
-                                        record.retry_count,
-                                        self._restart_policy.max_retries,
-                                        exitcode,
+                                        (
+                                            instance_id,
+                                            record.retry_count,
+                                            self._restart_policy.max_retries,
+                                        ),
                                     )
-                                unexpected.append((instance_id, exitcode))
+                                unexpected.append((instance_id, exit_slot))
                                 readers_to_stop.append(record)
                         elif (
                             record.pending_heartbeat_nonce is None
@@ -1048,11 +1144,11 @@ class McpProcessSupervisor:
                 self._stop_reader(rec)
 
             # Callbacks outside the lock
-            for instance_id, attempt, delay_s, exitcode in restarting_events:
+            for instance_id, attempt, delay_s, exit_slot in restarting_events:
                 if self._on_worker_restarting is not None:
                     try:
                         self._on_worker_restarting(
-                            instance_id, attempt, delay_s, exitcode
+                            instance_id, attempt, delay_s, exit_slot.value
                         )
                     except Exception:
                         logger.exception(
@@ -1061,10 +1157,10 @@ class McpProcessSupervisor:
                             instance_id,
                         )
 
-            for instance_id, exitcode in unexpected:
+            for instance_id, exit_slot in unexpected:
                 if self._on_unexpected_exit is not None:
                     try:
-                        self._on_unexpected_exit(instance_id, exitcode)
+                        self._on_unexpected_exit(instance_id, exit_slot.value)
                     except Exception:
                         logger.exception(
                             "mcp_supervisor_unexpected_exit_callback_error "
@@ -1111,45 +1207,8 @@ class McpProcessSupervisor:
                     )
             return
 
-        with self._lock:
-            if record.cancel_event.is_set() or self._monitor_stop.is_set():
-                return
-            parent_conn, child_conn = self._ctx.Pipe(duplex=True)
-            process = self._ctx.Process(
-                target=worker_main,
-                args=(child_conn,),
-                name=f"mcp-worker-{instance_id}",
-                daemon=False,
-            )
-            record.process = process
-            record.parent_conn = parent_conn
-            record.reader_stop = threading.Event()
-            record.started_event.clear()
-            try:
-                process.start()
-            except Exception as exc:
-                logger.error(
-                    "mcp_worker_restart_process_start_failed instance_id=%s error=%s",
-                    instance_id,
-                    exc,
-                )
-                self._handle_restart_failure(record, str(exc), None)
-                return
-
-            logger.info(
-                "mcp_worker_spawned instance_id=%s pid=%s host=%s port=%d "
-                "tool_count=%d",
-                instance_id,
-                process.pid,
-                spec.host,
-                spec.port,
-                len(spec.tools),
-            )
-            try:
-                child_conn.close()
-            except Exception:
-                pass
-            self._start_reader(record)
+        if not self._spawn_restart_process(record, spec):
+            return
 
         start_msg = make_message(
             "START",
@@ -1237,6 +1296,56 @@ class McpProcessSupervisor:
             if fail_reason is None:
                 fail_reason = f"restart timed out after {spec.start_timeout}s"
             self._handle_restart_failure(record, fail_reason, exitcode)
+
+    def _spawn_restart_process(self, record: _WorkerRecord, spec: _WorkerSpawnSpec) -> bool:
+        """Spawn the restart process under the lock; return whether the restart may go on.
+
+        A ``process.start()`` failure is logged under the lock, but its restart-failure
+        handling (reader stop and registry callbacks) runs after the lock is released
+        (PYPOST-1647 FR-S6), so the supervisor never calls into the registry under its lock.
+        """
+        instance_id = record.instance_id
+        with self._lock:
+            if record.cancel_event.is_set() or self._monitor_stop.is_set():
+                return False
+            parent_conn, child_conn = self._ctx.Pipe(duplex=True)
+            process = self._ctx.Process(
+                target=worker_main,
+                args=(child_conn,),
+                name=f"mcp-worker-{instance_id}",
+                daemon=False,
+            )
+            record.process = process
+            record.parent_conn = parent_conn
+            record.reader_stop = threading.Event()
+            record.started_event.clear()
+            try:
+                process.start()
+            except Exception as exc:
+                logger.error(
+                    "mcp_worker_restart_process_start_failed instance_id=%s error=%s",
+                    instance_id,
+                    exc,
+                )
+                start_error = str(exc)
+            else:
+                logger.info(
+                    "mcp_worker_spawned instance_id=%s pid=%s host=%s port=%d "
+                    "tool_count=%d",
+                    instance_id,
+                    process.pid,
+                    spec.host,
+                    spec.port,
+                    len(spec.tools),
+                )
+                try:
+                    child_conn.close()
+                except Exception:
+                    pass
+                self._start_reader(record)
+                return True
+        self._handle_restart_failure(record, start_error, None)
+        return False
 
     def _handle_restart_failure(
         self, record: _WorkerRecord, fail_reason: str, exitcode: int | None

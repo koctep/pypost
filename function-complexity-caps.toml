@@ -137,9 +137,50 @@ nd = 1
 
 [functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._monitor_loop"]
 # PYPOST-1717 seed: measured 65 / 10 at ef032ce3; audit (PYPOST-1616) 65 / 10.
+# PYPOST-1647: lowered 65 / 10 -> 59 / 8 after kill escalations moved to
+# _CondemnedProcesses (run after the lock is released; base 87f3c970).
 # Target: PYPOST-1724 (after PYPOST-1723).
-cc = 65
-nd = 10
+cc = 59
+nd = 8
+
+[functions."pypost/core/mcp_process_supervisor.py::_escalate_kill"]
+# PYPOST-1647: extracted from _monitor_loop (deferred kill escalation); measured 4 / 3
+# (base 87f3c970).
+# Target: PYPOST-1724.
+cc = 4
+nd = 3
+
+[functions."pypost/core/mcp_process_supervisor.py::_CondemnedProcesses.__init__"]
+# PYPOST-1647: new with the deferred kill queue of _monitor_loop; measured 1 / 0 (base 87f3c970).
+# Target: PYPOST-1724.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::_CondemnedProcesses.__enter__"]
+# PYPOST-1647: new with the deferred kill queue of _monitor_loop; measured 1 / 0 (base 87f3c970).
+# Target: PYPOST-1724.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::_CondemnedProcesses.add"]
+# PYPOST-1647: new with the deferred kill queue of _monitor_loop; measured 1 / 0 (base 87f3c970).
+# Target: PYPOST-1724.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::_CondemnedProcesses.__exit__"]
+# PYPOST-1647: new with the deferred kill queue of _monitor_loop; measured 3 / 2 (base 87f3c970).
+# PYPOST-1647 fix loop: per-entry reap moved to _reap_condemned; re-measured 3 / 2.
+# Target: PYPOST-1724.
+cc = 3
+nd = 2
+
+[functions."pypost/core/mcp_process_supervisor.py::_reap_condemned"]
+# PYPOST-1647 fix loop: per-entry reap of _CondemnedProcesses.__exit__ (a fault is contained,
+# the readers are always released); measured 3 / 2 (base 87f3c970).
+# Target: PYPOST-1724.
+cc = 3
+nd = 2
 
 [functions."pypost/core/mcp_worker_process.py::worker_main"]
 # PYPOST-1717 seed: measured 45 / 5 at ef032ce3; audit (PYPOST-1616) 45 / 5.
@@ -413,6 +454,86 @@ nd = 1
 # Target: PYPOST-1721.
 cc = 1
 nd = 0
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._claim_stop"]
+# PYPOST-1647: L2-only claim of a thread-mode stop; measured 1 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 1
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._stop_process_runners"]
+# PYPOST-1647: process stop body run with L2 released; measured 3 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._process_runners_to_stop"]
+# PYPOST-1647: L2-only read of the runners to stop; measured 4 / 2 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 4
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._store_process_cleanup"]
+# PYPOST-1647: L2-only cleanup-deadline store; measured 2 / 2 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 2
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._forget_instance"]
+# PYPOST-1647: L2-only state removal of remove; measured 1 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 1
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._claim_pending_candidate"]
+# PYPOST-1647: L2-only exactly-once candidate claim (FR-R3); measured 4 / 2 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 4
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._restore_previous_manager"]
+# PYPOST-1647: rollback branches run with L2 released; measured 3 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._active_process_runner"]
+# PYPOST-1647: replacement target of _reconfigure_process; measured 4 / 2 (base 87f3c970).
+# PYPOST-1647 fix loop: lowered 4 / 2 -> 4 / 1 after the liveness read left the L2 hold.
+# Target: PYPOST-1647.
+cc = 4
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._new_process_runner"]
+# PYPOST-1647: new runner generation and its worker-map entry; measured 1 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 1
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._commit_process_runner"]
+# PYPOST-1647: L2-only runner and configuration commit; measured 2 / 2 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 2
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._install_process_runner"]
+# PYPOST-1647: runner install of _start_process_runner; measured 4 / 2 (base 87f3c970).
+# PYPOST-1647 fix loop: liveness now read with L2 released; re-measured 4 / 2.
+# Target: PYPOST-1647.
+cc = 4
+nd = 2
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._instance_for_worker"]
+# PYPOST-1647: worker-map lookup (gate key of worker callbacks); measured 1 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 1
+nd = 1
+
+[functions."pypost/core/mcp_server_registry.py::MCPServerRegistry._current_instance_for_worker"]
+# PYPOST-1647: generation filter of worker callbacks under L2; measured 3 / 1 (base 87f3c970).
+# Target: PYPOST-1647.
+cc = 3
+nd = 1
 
 [functions."pypost/core/qt/websocket_transport.py::QtWebSocketTransport._on_ssl_errors"]
 # PYPOST-1717 seed: measured 19 / 6 at ef032ce3; audit (PYPOST-1616) 19 / 6.

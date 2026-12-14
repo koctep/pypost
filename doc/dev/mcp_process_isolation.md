@@ -291,8 +291,12 @@ than resolving possibly changed library or environment data. Failed restoration 
 publishes `failed`; recovered rejection publishes `running` with a safe rejection category.
 No new setting or environment variable is required. Existing startup and stop deadlines apply.
 
-Process start, stop, and the complete reconfiguration decision are serialized by the registry
-lifecycle lock. Peer child processes continue serving requests during the operation. Exit
+Process start, stop, and the complete reconfiguration decision are serialized per instance by
+`InstanceOperationGate` (PYPOST-1647); the registry lock is held only for short claims, and
+runner calls and emits run after it is released. Operations on other instances do not wait.
+Peer child processes continue serving requests during the operation. Worker exit and restart
+notifications that arrive during an operation are deferred and applied by the thread that
+finishes it; see [Lock Discipline](lock_discipline.md#l2-registry--instanceoperationgate). Exit
 notifications resolve the currently accepted worker ID; retired or abandoned candidate events
 cannot mark a newer generation failed.
 
@@ -326,6 +330,10 @@ and retry the operation rather than replacing registry state around a live child
   retries are exhausted, auto-restart is disabled, or exit occurred during initial startup
   (`starting`), it invokes `on_unexpected_exit` → registry marks the instance `failed`.
 - Default stop budget: `DEFAULT_STOP_BUDGET_S = 2.0`.
+- Lock discipline (PYPOST-1647): the monitor decides kills under `self._lock` and runs the
+  escalation after releasing it (`_CondemnedProcesses`); `is_alive` / `state` / `last_error`
+  wait for a pending reap through `_read_reaped`. Registry callbacks never run under the lock.
+  See [Lock Discipline](lock_discipline.md#l1-supervisor--deferred-kills).
 
 ### `mcp_worker_process.worker_main`
 
@@ -765,7 +773,8 @@ When a pending probe times out:
 
 1. **Timeout Logging**: Supervisor logs `mcp_worker_heartbeat_timeout` at `ERROR` level with
    `instance_id`, child `pid`, and configured `timeout_s`.
-2. **Process Escalation**:
+2. **Process Escalation** (decided under the supervisor lock, run after it is released;
+   status readers wait until it is done, PYPOST-1647):
    - The supervisor sends `process.terminate()` (SIGTERM / TerminateProcess).
    - Waits up to 0.2s for graceful exit via `process.join(timeout=0.2)`.
    - If the process is still alive, escalates to `process.kill()` (SIGKILL).
@@ -1097,6 +1106,12 @@ no real process, socket, `/proc` read, or clock patch. What it pins:
 - **Kill escalation:** iff alive `terminate()`, `join(0.2)`, then iff still alive `kill()`,
   `join(0.2)`; the exitcode is read after the escalation.
 
+After [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) the suite passes unchanged:
+kills now run after `_lock` is released, first in the fan-out, before reader stops, so the
+exitcode is still read after the escalation. The only unpinned difference is cross-worker log
+interleaving in a tick with a kill. `_monitor_loop` measures `59` / `8` (cap lowered from `65` /
+`10`). See [Lock Discipline](lock_discipline.md).
+
 Driver: 40 of the 44 cases run in sync mode. The constructor thread is stopped, `_monitor_stop`
 is replaced by a `TickBudget(n)`, and the test calls `_monitor_loop()` itself, one manual tick per
 budget unit. A `NowProbe` worker reads each tick's `now` from `last_rss_sample_at` for exact
@@ -1117,6 +1132,7 @@ these two tests. The suite's ERROR lines are covered by six supervisor rules in
 
 ## Related documentation
 
+- [Lock Discipline: Snapshot-Then-Act (PYPOST-1647)](lock_discipline.md)
 - [Multi-Process Supervisor Evaluation (PYPOST-1438)](mcp_process_supervisor_evaluation.md)
 - [MCP Reverse Proxy (PYPOST-1092)](mcp_proxy.md)
 - [Concurrent Multi-Server Lifecycle (PYPOST-1418)](mcp_concurrent_multiserver.md)

@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Literal
 from uuid import uuid4
@@ -15,6 +16,7 @@ from PySide6.QtCore import QObject, Signal
 
 from pypost.core.builtin_collections import BuiltinCollectionView
 from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
+from pypost.core.mcp_instance_operations import InstanceOperationGate
 from pypost.core.mcp_process_supervisor import McpProcessSupervisor
 from pypost.core.mcp_server_runner import (
     ProcessServerRunner,
@@ -142,6 +144,10 @@ class MCPServerRegistry(QObject):
         self._activity_lock = threading.Lock()
         self._pending_reconfigurations: dict[str, _PendingReconfiguration] = {}
         self._reconfiguration_lock = threading.RLock()
+        # Per-instance lifecycle serialization; L2 guards only state (PYPOST-1647).
+        self._operations = InstanceOperationGate(self._reconfiguration_lock)
+        # Worker id -> instance id for every process runner generation (gate key of callbacks).
+        self._worker_instances: dict[str, str] = {}
         self._process_supervisor: McpProcessSupervisor | None = None
         logger.info(
             "mcp_registry_execution_mode_selected execution_mode=%s",
@@ -283,7 +289,7 @@ class MCPServerRegistry(QObject):
             return
 
         if self._execution_mode == "process":
-            with self._reconfiguration_lock:
+            with self._operations.operation(instance_id):
                 self._start_process_runner(instance_id, configuration, runtime)
             return
 
@@ -300,20 +306,8 @@ class MCPServerRegistry(QObject):
 
     def stop(self, instance_id: str) -> None:
         if self._execution_mode == "process":
-            with self._reconfiguration_lock:
-                if instance_id not in self._process_cleanup and instance_id not in self._runners:
-                    self._configuration(instance_id)
-                runners = self._process_cleanup.get(instance_id, []).copy()
-                current = self._runners.get(instance_id)
-                if isinstance(current, ProcessServerRunner):
-                    runners.append(current)
-                remaining = [runner for runner in runners if not runner.stop()]
-                self._process_cleanup[instance_id] = remaining
-                if remaining:
-                    self._set_status(instance_id, "failed", "Worker cleanup deadline exceeded")
-                    raise RuntimeError("MCP worker cleanup deadline exceeded")
-                self._process_cleanup.pop(instance_id, None)
-                self._set_status(instance_id, "stopped")
+            with self._operations.operation(instance_id):
+                self._stop_process_runners(instance_id)
             return
         if (
             instance_id not in self._configurations
@@ -332,10 +326,8 @@ class MCPServerRegistry(QObject):
         # A candidate is not registered as active until its bind succeeds.
         # Stop must cancel it too, otherwise a late worker signal could commit
         # a replacement after the user explicitly stopped this row.
-        with self._reconfiguration_lock:
-            pending = self._pending_reconfigurations.pop(instance_id, None)
-            manager = self._managers.get(instance_id)
-            runner = self._runners.get(instance_id)
+        with self._operations.operation(instance_id):
+            pending, manager, runner = self._claim_stop(instance_id)
             self._set_status(instance_id, "stopped")
 
         stopped_exc: BaseException | None = None
@@ -379,6 +371,45 @@ class MCPServerRegistry(QObject):
 
         if stopped_exc is not None:
             raise stopped_exc
+
+    def _claim_stop(
+        self, instance_id: str
+    ) -> tuple[_PendingReconfiguration | None, MCPServerManager | None, Any]:
+        """Claim a thread-mode stop under L2: cancel the pending candidate (FR-R3)."""
+        with self._reconfiguration_lock:
+            pending = self._pending_reconfigurations.pop(instance_id, None)
+            return pending, self._managers.get(instance_id), self._runners.get(instance_id)
+
+    def _stop_process_runners(self, instance_id: str) -> None:
+        """Stop the current and leftover process runners; the caller owns the instance."""
+        runners = self._process_runners_to_stop(instance_id)
+        remaining = [runner for runner in runners if not runner.stop()]
+        if self._store_process_cleanup(instance_id, remaining):
+            self._set_status(instance_id, "failed", "Worker cleanup deadline exceeded")
+            raise RuntimeError("MCP worker cleanup deadline exceeded")
+        self._set_status(instance_id, "stopped")
+
+    def _process_runners_to_stop(self, instance_id: str) -> list[ProcessServerRunner]:
+        """Leftover cleanup runners plus the current one, read under L2."""
+        with self._reconfiguration_lock:
+            if instance_id not in self._process_cleanup and instance_id not in self._runners:
+                self._configuration(instance_id)
+            runners = self._process_cleanup.get(instance_id, []).copy()
+            current = self._runners.get(instance_id)
+            if isinstance(current, ProcessServerRunner):
+                runners.append(current)
+            return runners
+
+    def _store_process_cleanup(
+        self, instance_id: str, remaining: list[ProcessServerRunner]
+    ) -> bool:
+        """Record runners that missed the cleanup deadline; ``True`` if any remain."""
+        with self._reconfiguration_lock:
+            if remaining:
+                self._process_cleanup[instance_id] = remaining
+                return True
+            self._process_cleanup.pop(instance_id, None)
+            return False
 
     def stop_all(
         self,
@@ -443,9 +474,20 @@ class MCPServerRegistry(QObject):
                     exc_info=True,
                 )
 
+        # Instances this thread owns (stop_all from a slot on one of its own operation's
+        # emits) are stopped inline, re-entrantly, after the others are submitted: a pool
+        # thread would wait on this thread's gate until the timeout (PYPOST-1647 K5).
+        owned = self._operations.owned_by_current_thread()
         executor = ThreadPoolExecutor(max_workers=worker_count)
         try:
-            futures = [executor.submit(_worker_stop, inst_id) for inst_id in target_ids]
+            futures = [
+                executor.submit(_worker_stop, inst_id)
+                for inst_id in target_ids
+                if inst_id not in owned
+            ]
+            for inst_id in target_ids:
+                if inst_id in owned:
+                    _worker_stop(inst_id)
             done, not_done = wait(futures, timeout=timeout)
             if not_done:
                 logger.warning(
@@ -469,7 +511,7 @@ class MCPServerRegistry(QObject):
     def reconfigure(self, instance_id: str, configuration: McpServerConfiguration) -> None:
         """Replace an endpoint, serializing process decisions with its lifecycle."""
         if self._execution_mode == "process":
-            with self._reconfiguration_lock:
+            with self._operations.operation(instance_id):
                 self._reconfigure(instance_id, configuration)
             return
         self._reconfigure(instance_id, configuration)
@@ -998,11 +1040,17 @@ class MCPServerRegistry(QObject):
             manager.set_overridable_keys_supplier(supply_overridable_keys)
 
     def remove(self, instance_id: str) -> None:
-        with self._reconfiguration_lock:
-            pending = self._pending_reconfigurations.pop(instance_id, None)
+        with self._operations.operation(instance_id):
+            with self._reconfiguration_lock:
+                pending = self._pending_reconfigurations.pop(instance_id, None)
             if pending is not None:
                 pending.candidate_manager.stop_server()
             self.stop(instance_id)
+            self._forget_instance(instance_id)
+
+    def _forget_instance(self, instance_id: str) -> None:
+        """Drop the removed instance's registry state under L2; the caller owns it."""
+        with self._reconfiguration_lock:
             self._managers.pop(instance_id, None)
             self._runners.pop(instance_id, None)
             self._configurations.pop(instance_id, None)
@@ -1282,16 +1330,30 @@ class MCPServerRegistry(QObject):
     def _complete_reconfiguration(
         self, instance_id: str, candidate: MCPServerManager
     ) -> None:
-        with self._reconfiguration_lock:
-            pending = self._pending_reconfigurations.get(instance_id)
-            if pending is None or pending.candidate_manager is not candidate:
+        with self._operations.operation(instance_id):
+            pending = self._claim_pending_candidate(instance_id, candidate, commit=True)
+            if pending is None:
                 return
-            self._pending_reconfigurations.pop(instance_id)
-            self._configurations[instance_id] = pending.replacement
-            self._managers[instance_id] = candidate
             pending.previous_manager.stop_server()
             self._set_status(instance_id, "running")
             self.reconfiguration_finished.emit(instance_id, True)
+
+    def _claim_pending_candidate(
+        self, instance_id: str, candidate: MCPServerManager, *, commit: bool
+    ) -> _PendingReconfiguration | None:
+        """Claim the pending candidate once under L2 (FR-R3); commit or restore its row."""
+        with self._reconfiguration_lock:
+            pending = self._pending_reconfigurations.get(instance_id)
+            if pending is None or pending.candidate_manager is not candidate:
+                return None
+            self._pending_reconfigurations.pop(instance_id)
+            if commit:
+                self._configurations[instance_id] = pending.replacement
+                self._managers[instance_id] = candidate
+            else:
+                self._configurations[instance_id] = pending.previous_configuration
+                self._managers[instance_id] = pending.previous_manager
+            return pending
 
     def _watch_reconfiguration(
         self, instance_id: str, candidate: MCPServerManager
@@ -1323,43 +1385,42 @@ class MCPServerRegistry(QObject):
     def _rollback_reconfiguration(
         self, instance_id: str, candidate: MCPServerManager, message: str
     ) -> None:
-        with self._reconfiguration_lock:
-            pending = self._pending_reconfigurations.get(instance_id)
-            if pending is None or pending.candidate_manager is not candidate:
+        with self._operations.operation(instance_id):
+            pending = self._claim_pending_candidate(instance_id, candidate, commit=False)
+            if pending is None:
                 return
-            self._pending_reconfigurations.pop(instance_id)
             candidate.stop_server()
-            self._configurations[instance_id] = pending.previous_configuration
-            self._managers[instance_id] = pending.previous_manager
             logger.warning(
                 "mcp_registry_reconfigure_rolled_back instance_id=%s port=%d reason=%s",
                 instance_id,
                 pending.replacement.port,
                 message,
             )
-            if pending.previous_manager.is_running():
-                self._set_status(
-                    instance_id,
-                    "running",
-                    "Replacement failed; the previous endpoint remains available.",
-                )
-                self.reconfiguration_finished.emit(instance_id, False)
-                return
-            runtime = self._runtime_inputs(pending.previous_configuration)
-            if runtime is None:
-                self._set_status(
-                    instance_id,
-                    "failed",
-                    f"{instance_id} rollback failed: missing "
-                    f"{self._missing_reference(pending.previous_configuration)}",
-                )
-                self.reconfiguration_finished.emit(instance_id, False)
-                return
-            self._set_status(instance_id, "starting")
-            self._start_manager(
-                pending.previous_manager, pending.previous_configuration, runtime
-            )
+            self._restore_previous_manager(instance_id, pending)
             self.reconfiguration_finished.emit(instance_id, False)
+
+    def _restore_previous_manager(
+        self, instance_id: str, pending: _PendingReconfiguration
+    ) -> None:
+        """Report, or restart, the previous endpoint after a rolled-back candidate."""
+        if pending.previous_manager.is_running():
+            self._set_status(
+                instance_id,
+                "running",
+                "Replacement failed; the previous endpoint remains available.",
+            )
+            return
+        runtime = self._runtime_inputs(pending.previous_configuration)
+        if runtime is None:
+            self._set_status(
+                instance_id,
+                "failed",
+                f"{instance_id} rollback failed: missing "
+                f"{self._missing_reference(pending.previous_configuration)}",
+            )
+            return
+        self._set_status(instance_id, "starting")
+        self._start_manager(pending.previous_manager, pending.previous_configuration, runtime)
 
     def _validate_available_port(self, configuration: McpServerConfiguration) -> None:
         """Reject a globally reserved port without changing registry state."""
@@ -1427,71 +1488,102 @@ class MCPServerRegistry(QObject):
         replacement: McpServerConfiguration,
         runtime: tuple[list, dict[str, str], set[str], set[str]],
     ) -> None:
+        """Replace a process worker; the caller owns the instance, L2 is held only for state."""
+        previous = self._active_process_runner(instance_id, replacement)
+        if previous is None:
+            return
+        old_spec = previous.start_snapshot
+        candidate = self._new_process_runner(instance_id, previous.supervisor)
+        tools, variables, hidden, overridable = runtime
+        spec = ServerStartSpec(replacement, tools, variables, hidden, overridable)
+        same_endpoint = (
+            replacement.host, replacement.port
+        ) == (old_spec.configuration.host, old_spec.configuration.port)
+        phase = "previous_stop"
+        self._set_status(instance_id, "starting")
+        try:
+            if same_endpoint and not previous.stop():
+                raise RuntimeError("previous worker not reclaimed")
+            phase = "candidate_start"
+            candidate.start(spec)
+            if not candidate.is_running():
+                raise RuntimeError("candidate not running")
+            phase = "previous_stop"
+            if not same_endpoint and not previous.stop():
+                raise RuntimeError("previous worker not reclaimed")
+            phase = "candidate_liveness"
+            if not candidate.is_running():
+                raise RuntimeError("candidate exited before commit")
+        except Exception:
+            cleaned = self._reclaim_process_candidate(instance_id, candidate)
+            restored = previous.is_running()
+            if cleaned and not restored and not previous.worker_is_alive():
+                phase = "restore"
+                recovery = self._new_process_runner(instance_id, previous.supervisor)
+                try:
+                    recovery.start(old_spec)
+                    restored = recovery.is_running()
+                except Exception:
+                    restored = False
+                if restored:
+                    self._commit_process_runner(instance_id, recovery)
+                else:
+                    self._reclaim_process_candidate(instance_id, recovery)
+            message = f"Process reconfiguration rejected ({phase})"
+            if not cleaned or not restored:
+                message += "; service restoration or cleanup failed"
+            self._set_status(
+                instance_id, "running" if cleaned and restored else "failed", message
+            )
+            logger.warning(
+                "mcp_registry_process_reconfigure_rejected instance_id=%s phase=%s "
+                "restored=%s cleaned=%s", instance_id, phase, restored, cleaned,
+            )
+            self.reconfiguration_finished.emit(instance_id, False)
+            return
+        self._commit_process_runner(instance_id, candidate, replacement)
+        self._set_status(instance_id, "running")
+        logger.info("mcp_registry_process_reconfigured instance_id=%s", instance_id)
+        self.reconfiguration_finished.emit(instance_id, True)
+
+    def _active_process_runner(
+        self, instance_id: str, replacement: McpServerConfiguration
+    ) -> ProcessServerRunner | None:
+        """Return the live runner to replace, or commit ``replacement`` for an idle row.
+
+        Liveness is read with L2 released: supervisor readers may wait for a pending reap.
+        The caller owns the instance, so the runner cannot change in between.
+        """
         with self._reconfiguration_lock:
             previous = self._runners.get(instance_id)
-            if not isinstance(previous, ProcessServerRunner) or not (
-                previous.is_running() or previous.is_restarting()
-            ):
-                self._configurations[instance_id] = replacement.model_copy(deep=True)
-                return
-            old_spec = previous.start_snapshot
-            candidate = ProcessServerRunner(
-                f"{instance_id}:{uuid4().hex}", supervisor=previous.supervisor
-            )
-            tools, variables, hidden, overridable = runtime
-            spec = ServerStartSpec(replacement, tools, variables, hidden, overridable)
-            same_endpoint = (
-                replacement.host, replacement.port
-            ) == (old_spec.configuration.host, old_spec.configuration.port)
-            phase = "previous_stop"
-            self._set_status(instance_id, "starting")
-            try:
-                if same_endpoint and not previous.stop():
-                    raise RuntimeError("previous worker not reclaimed")
-                phase = "candidate_start"
-                candidate.start(spec)
-                if not candidate.is_running():
-                    raise RuntimeError("candidate not running")
-                phase = "previous_stop"
-                if not same_endpoint and not previous.stop():
-                    raise RuntimeError("previous worker not reclaimed")
-                phase = "candidate_liveness"
-                if not candidate.is_running():
-                    raise RuntimeError("candidate exited before commit")
-            except Exception:
-                cleaned = self._reclaim_process_candidate(instance_id, candidate)
-                restored = previous.is_running()
-                if cleaned and not restored and not previous.worker_is_alive():
-                    phase = "restore"
-                    recovery = ProcessServerRunner(
-                        f"{instance_id}:{uuid4().hex}", supervisor=previous.supervisor
-                    )
-                    try:
-                        recovery.start(old_spec)
-                        restored = recovery.is_running()
-                    except Exception:
-                        restored = False
-                    if restored:
-                        self._runners[instance_id] = recovery
-                    else:
-                        self._reclaim_process_candidate(instance_id, recovery)
-                message = f"Process reconfiguration rejected ({phase})"
-                if not cleaned or not restored:
-                    message += "; service restoration or cleanup failed"
-                self._set_status(
-                    instance_id, "running" if cleaned and restored else "failed", message
-                )
-                logger.warning(
-                    "mcp_registry_process_reconfigure_rejected instance_id=%s phase=%s "
-                    "restored=%s cleaned=%s", instance_id, phase, restored, cleaned,
-                )
-                self.reconfiguration_finished.emit(instance_id, False)
-                return
-            self._runners[instance_id] = candidate
+        if isinstance(previous, ProcessServerRunner) and (
+            previous.is_running() or previous.is_restarting()
+        ):
+            return previous
+        with self._reconfiguration_lock:
             self._configurations[instance_id] = replacement.model_copy(deep=True)
-            self._set_status(instance_id, "running")
-            logger.info("mcp_registry_process_reconfigured instance_id=%s", instance_id)
-            self.reconfiguration_finished.emit(instance_id, True)
+        return None
+
+    def _new_process_runner(
+        self, instance_id: str, supervisor: McpProcessSupervisor
+    ) -> ProcessServerRunner:
+        """Create a new-generation runner and map its worker id to ``instance_id``."""
+        runner = ProcessServerRunner(f"{instance_id}:{uuid4().hex}", supervisor=supervisor)
+        with self._reconfiguration_lock:
+            self._worker_instances[runner.worker_id] = instance_id
+        return runner
+
+    def _commit_process_runner(
+        self,
+        instance_id: str,
+        runner: ProcessServerRunner,
+        configuration: McpServerConfiguration | None = None,
+    ) -> None:
+        """Make ``runner`` (and ``configuration``, when given) current under L2."""
+        with self._reconfiguration_lock:
+            self._runners[instance_id] = runner
+            if configuration is not None:
+                self._configurations[instance_id] = configuration.model_copy(deep=True)
 
     def _reclaim_process_candidate(
         self, instance_id: str, runner: ProcessServerRunner
@@ -1501,7 +1593,8 @@ class MCPServerRegistry(QObject):
                 return True
         except Exception:
             pass
-        self._process_cleanup.setdefault(instance_id, []).append(runner)
+        with self._reconfiguration_lock:
+            self._process_cleanup.setdefault(instance_id, []).append(runner)
         return False
 
     def _start_process_runner(
@@ -1510,25 +1603,11 @@ class MCPServerRegistry(QObject):
         configuration: McpServerConfiguration,
         runtime: tuple[list, dict[str, str], set[str], set[str]],
     ) -> None:
+        """Start a process worker; the caller owns the instance, L2 is held only for state."""
         tools, variables, hidden_keys, overridable_keys = runtime
-        runner = self._runners.get(instance_id)
-        if isinstance(runner, ProcessServerRunner) and runner.is_running():
+        runner = self._install_process_runner(instance_id)
+        if runner is None:
             return
-        if self._process_supervisor is None:
-            self._process_supervisor = McpProcessSupervisor(
-                on_unexpected_exit=self._on_worker_unexpected_exit,
-                on_worker_restarting=self._on_worker_restarting,
-                on_worker_restarted=self._on_worker_restarted,
-                on_activity=self._on_worker_activity,
-                restart_policy=self._restart_policy,
-                resource_limits=self._resource_limits,
-                heartbeat_policy=self._heartbeat_policy,
-            )
-        runner = ProcessServerRunner(
-            instance_id,
-            supervisor=self._process_supervisor,
-        )
-        self._runners[instance_id] = runner
         self._set_status(instance_id, "starting")
         spec = ServerStartSpec(
             configuration=configuration,
@@ -1548,30 +1627,73 @@ class MCPServerRegistry(QObject):
             return
         self._set_status(instance_id, "running")
 
+    def _install_process_runner(self, instance_id: str) -> ProcessServerRunner | None:
+        """Install a new current runner under L2; ``None`` if one is already running.
+
+        Liveness is read with L2 released: supervisor readers may wait for a pending reap.
+        The caller owns the instance, so the runner cannot change in between.
+        """
+        with self._reconfiguration_lock:
+            runner = self._runners.get(instance_id)
+        if isinstance(runner, ProcessServerRunner) and runner.is_running():
+            return None
+        with self._reconfiguration_lock:
+            if self._process_supervisor is None:
+                self._process_supervisor = McpProcessSupervisor(
+                    on_unexpected_exit=self._on_worker_unexpected_exit,
+                    on_worker_restarting=self._on_worker_restarting,
+                    on_worker_restarted=self._on_worker_restarted,
+                    on_activity=self._on_worker_activity,
+                    restart_policy=self._restart_policy,
+                    resource_limits=self._resource_limits,
+                    heartbeat_policy=self._heartbeat_policy,
+                )
+            runner = ProcessServerRunner(instance_id, supervisor=self._process_supervisor)
+            self._runners[instance_id] = runner
+            self._worker_instances[runner.worker_id] = instance_id
+            return runner
+
+    # Supervisor callbacks run on the monitor / restart threads. They never wait for an
+    # operation: while another thread owns the instance the event is deferred and applied
+    # by that thread when its operation finishes (PYPOST-1647 FR-R5).
+
     def _on_worker_unexpected_exit(
         self, worker_id: str, exitcode: int | None
     ) -> None:
-        with self._reconfiguration_lock:
-            self._handle_worker_unexpected_exit(worker_id, exitcode)
+        self._operations.run_or_defer(
+            self._instance_for_worker(worker_id),
+            partial(self._handle_worker_unexpected_exit, worker_id, exitcode),
+        )
 
     def _on_worker_restarting(
         self, worker_id: str, attempt: int, delay_s: float, exitcode: int | None
     ) -> None:
+        self._operations.run_or_defer(
+            self._instance_for_worker(worker_id),
+            partial(self._handle_worker_restarting, worker_id, attempt, delay_s, exitcode),
+        )
+
+    def _instance_for_worker(self, worker_id: str) -> str | None:
+        """Instance of any runner generation that used ``worker_id`` (the gate key)."""
         with self._reconfiguration_lock:
-            self._handle_worker_restarting(worker_id, attempt, delay_s, exitcode)
+            return self._worker_instances.get(worker_id)
+
+    def _current_instance_for_worker(self, worker_id: str) -> str | None:
+        """Instance whose current runner is ``worker_id``: the generation filter."""
+        with self._reconfiguration_lock:
+            return next(
+                (
+                    key
+                    for key, runner in self._runners.items()
+                    if isinstance(runner, ProcessServerRunner) and runner.worker_id == worker_id
+                ),
+                None,
+            )
 
     def _handle_worker_restarting(
         self, worker_id: str, attempt: int, delay_s: float, exitcode: int | None
     ) -> None:
-        instance_id = next(
-            (
-                key
-                for key, runner in tuple(self._runners.items())
-                if isinstance(runner, ProcessServerRunner)
-                and runner.worker_id == worker_id
-            ),
-            None,
-        )
+        instance_id = self._current_instance_for_worker(worker_id)
         if instance_id is None:
             return
         configuration = self._configurations.get(instance_id)
@@ -1601,19 +1723,13 @@ class MCPServerRegistry(QObject):
         self._set_status(instance_id, "starting", message)
 
     def _on_worker_restarted(self, worker_id: str, attempt: int) -> None:
-        with self._reconfiguration_lock:
-            self._handle_worker_restarted(worker_id, attempt)
+        self._operations.run_or_defer(
+            self._instance_for_worker(worker_id),
+            partial(self._handle_worker_restarted, worker_id, attempt),
+        )
 
     def _handle_worker_restarted(self, worker_id: str, attempt: int) -> None:
-        instance_id = next(
-            (
-                key
-                for key, runner in tuple(self._runners.items())
-                if isinstance(runner, ProcessServerRunner)
-                and runner.worker_id == worker_id
-            ),
-            None,
-        )
+        instance_id = self._current_instance_for_worker(worker_id)
         if instance_id is None:
             return
         current = self._statuses.get(instance_id)
@@ -1630,11 +1746,7 @@ class MCPServerRegistry(QObject):
         self, worker_id: str, exitcode: int | None
     ) -> None:
         # Retired/candidate events cannot mutate the currently accepted generation.
-        instance_id = next(
-            (key for key, runner in tuple(self._runners.items())
-             if isinstance(runner, ProcessServerRunner) and runner.worker_id == worker_id),
-            None,
-        )
+        instance_id = self._current_instance_for_worker(worker_id)
         if instance_id is None:
             return
         configuration = self._configurations.get(instance_id)
@@ -1714,8 +1826,10 @@ class MCPServerRegistry(QObject):
     def _publish_instance_metrics(self) -> None:
         if self._metrics is None:
             return
+        # A snapshot: other instances' operations write statuses concurrently now.
+        statuses = tuple(self._statuses.values())
         counts = {
-            state: sum(status.state == state for status in self._statuses.values())
+            state: sum(status.state == state for status in statuses)
             for state in ("stopped", "starting", "running", "failed")
         }
         self._metrics.set_mcp_server_instance_counts(counts)
