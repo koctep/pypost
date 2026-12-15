@@ -126,7 +126,7 @@ second owner.
 | `TD-3` | [PYPOST-1660](https://pypost.atlassian.net/browse/PYPOST-1660) | High | `F-P1-005`, `F-P3-003` | One shared logging setup for the GUI, daemon, MCP worker, and agent sidecar: one timestamped format with PID, settings-driven and validated level, no import-time config, optional rotating file handler |
 | `TD-4` | [PYPOST-1661](https://pypost.atlassian.net/browse/PYPOST-1661) | High | `F-P1-003` | Forward or aggregate process-mode MCP worker metrics into the parent registry |
 | `TD-5` | [PYPOST-1662](https://pypost.atlassian.net/browse/PYPOST-1662) | High | `F-P1-004` | Bounded-label failure counters for MCP worker supervision, the daemon runtime, and Git subprocesses |
-| `TD-6` | [PYPOST-1663](https://pypost.atlassian.net/browse/PYPOST-1663) | High | `F-P1-007` | Create an execution identifier at each operation start and propagate it through signals, the MCP IPC envelope, and service calls |
+| `TD-6` | [PYPOST-1663](https://pypost.atlassian.net/browse/PYPOST-1663) | High | `F-P1-007` | Create an execution identifier at each operation start and propagate it through signals, the MCP IPC envelope, and service calls. Decomposed by [PYPOST-1673](https://pypost.atlassian.net/browse/PYPOST-1673) into `PYPOST-1742`–`PYPOST-1746` in Sprint 2134; see [Execution Identifier Decomposition](#execution-identifier-decomposition-pypost-1663) |
 | `TD-7` | [PYPOST-1664](https://pypost.atlassian.net/browse/PYPOST-1664) | High | `F-P1-008`, `F-P2-008` | Shared keyed log rate limiter with a suppressed-count summary on the inbound MCP surface; one summary line per tool call instead of per-item `INFO` lines |
 | `TD-8` | [PYPOST-1665](https://pypost.atlassian.net/browse/PYPOST-1665) | High | `F-P1-009`, `F-P2-002`, `F-P2-005` | Single owner for HTTP request and response counters; bounded `function_name` label; call or remove the two WebSocket counters |
 | `TD-9` | [PYPOST-1666](https://pypost.atlassian.net/browse/PYPOST-1666) | Medium | `F-P2-001` | One redaction rule for every level and sink, one shared pattern set, one mask constant; sanitize template URLs before logging |
@@ -213,6 +213,36 @@ tracked in the Debt items named in each bullet. Follow them in new code now.
 - **Metrics (`TD-5`, `TD-8`):** use bounded label values only (normalize user input to a known set
   plus `unknown`), give each counter one owning layer, and add every new method to the protocol,
   `NullMetrics`, `MetricsRegistry`, and `OtelMetricsTracker` to keep parity.
+
+### Execution Identifier Decomposition (PYPOST-1663)
+
+Execution-identifier propagation (`TD-6`, `F-P1-007`) is tracked in
+[PYPOST-1663](https://pypost.atlassian.net/browse/PYPOST-1663). The planning task
+[PYPOST-1673](https://pypost.atlassian.net/browse/PYPOST-1673) decomposed the epic into five Debt
+children in Sprint 2134 (`20` SP total). All five are open; runtime `execution_id` propagation and
+its [logging.md](logging.md) documentation land in those children. Scope, guardrails, acceptance
+criteria, and dependencies are in the
+[decomposition notes](../../ai-tasks/PYPOST-1663/decomposition-notes.md). Planned order:
+
+1. [PYPOST-1742](https://pypost.atlassian.net/browse/PYPOST-1742) (`2` SP): add the shared Qt-free
+   `execution_id` context helper (`pypost/core/execution_context.py`) and document the propagation
+   contract in [logging.md](logging.md) first.
+2. Three independent operational-chain children with disjoint file ownership (parallel or in this
+   order after `PYPOST-1742`):
+   [PYPOST-1743](https://pypost.atlassian.net/browse/PYPOST-1743) (`5` SP, GUI HTTP send chain
+   from `TabsPresenter` to `HTTPClient` plus the GUI correlation test),
+   [PYPOST-1744](https://pypost.atlassian.net/browse/PYPOST-1744) (`5` SP, MCP IPC envelope,
+   supervisor, and process-mode worker lifecycle), and
+   [PYPOST-1745](https://pypost.atlassian.net/browse/PYPOST-1745) (`3` SP, Git library operations
+   and subprocess spawns).
+3. [PYPOST-1746](https://pypost.atlassian.net/browse/PYPOST-1746) (`5` SP): MCP tool-call
+   propagation, real `spawn` process-mode end-to-end correlation verification, and final
+   [logging.md](logging.md) catalog check. It starts after `PYPOST-1742`, `PYPOST-1743`, and
+   `PYPOST-1744` are Done.
+
+Downstream failure-context enrichment in
+[PYPOST-1669](https://pypost.atlassian.net/browse/PYPOST-1669) (`TD-12`) remains outside Sprint
+2134 and is unblocked once `PYPOST-1742`, `PYPOST-1743`, and `PYPOST-1745` are Done.
 
 ## Logging Configuration
 
