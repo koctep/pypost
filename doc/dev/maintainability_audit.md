@@ -53,13 +53,14 @@ regressions are codebase-wide (function length and `except Exception` density).
 ## Key Findings & Follow-up Debt (PYPOST-1616)
 
 All items below are open except `TD-2` (PYPOST-1647, Done: see
-[Lock Discipline](lock_discipline.md)).
+[Lock Discipline](lock_discipline.md)) and `TD-3` (PYPOST-1648, all eight children
+`PYPOST-1717`–`PYPOST-1724` Done: see [Complexity Hotspots](#complexity-hotspots)).
 
 | Debt | Jira | Priority | Findings | Scope |
 | --- | --- | --- | --- | --- |
 | `TD-1` | [PYPOST-1646](https://pypost.atlassian.net/browse/PYPOST-1646) | High | `F-P1-001`, `F-P1-004` | Unsafe `QThread` wrapper disposal and post-close callback races in UI owners; `HistoryPanel` / `HistoryManager` teardown fencing (`TD-1256-04`) |
 | `TD-2` | [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) | High | `F-P1-002` | Process kills, sync I/O, and Qt `emit(...)` held under locks in `McpProcessSupervisor`, `MCPServerRegistry`, `EnvPresenter`. **Done**: snapshot-then-act ([Lock Discipline](lock_discipline.md)); follow-ups PYPOST-1737..PYPOST-1740 |
-| `TD-3` | [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648) | High | `F-P1-003` | Decompose extreme-complexity functions (`LibraryVariableResolver.resolve` `CC=79`, `_monitor_loop` `CC=65` / `ND=10`, `worker_main`). Decomposed by [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) into `PYPOST-1717`–`PYPOST-1724`, see [Complexity Hotspots](#complexity-hotspots) |
+| `TD-3` | [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648) | High | `F-P1-003` | Decompose extreme-complexity functions (`LibraryVariableResolver.resolve` `CC=79`, `_monitor_loop` `CC=65` / `ND=10`, `worker_main`). **Done**: all eight children (`PYPOST-1717`–`PYPOST-1724`, planned by [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672)) completed; see [Complexity Hotspots](#complexity-hotspots) |
 | `TD-4` | [PYPOST-1649](https://pypost.atlassian.net/browse/PYPOST-1649) | High | `F-P1-004` | Route timed-out joins through `adaptive_thread_join` / `ZombieThreadRegistry`; raise `CancellationToken` adoption |
 | `TD-5` | [PYPOST-1650](https://pypost.atlassian.net/browse/PYPOST-1650) | Medium | `F-P2-001` | Burn down the `23` `pypost/core/` `mypy` errors; honest `\| None` returns in `tabs_presenter.py` |
 | `TD-6` | [PYPOST-1651](https://pypost.atlassian.net/browse/PYPOST-1651) | Medium | `F-P2-001`, `F-P3-003` | Burn down the `152` `pypost/ui/` `mypy` errors; split or rename `mixins.py` |
@@ -197,10 +198,11 @@ These values are reproducible at `024814c4` with `make complexity-report MODULE=
 and the ratchet policy.
 
 Decomposition is tracked in [PYPOST-1648](https://pypost.atlassian.net/browse/PYPOST-1648). The
-planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) has split the epic
-into eight Debt children in sprint 2133 (`31` SP). PYPOST-1717 through PYPOST-1723 are Done;
-PYPOST-1724 is open. Scope, acceptance criteria, and dependencies are in the
-[decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Planned order:
+planning task [PYPOST-1672](https://pypost.atlassian.net/browse/PYPOST-1672) split the epic
+into eight Debt children in sprint 2133 (`31` SP). All eight children (`PYPOST-1717` through
+`PYPOST-1724`) are Done — all six extreme-complexity hotspots now measure below `CC < 15`,
+`ND <= 3`. Scope, acceptance criteria, and dependencies are in the
+[decomposition notes](../../ai-tasks/PYPOST-1648/decomposition-notes.md). Execution order:
 
 1. [PYPOST-1717](https://pypost.atlassian.net/browse/PYPOST-1717): `make check-complexity` gate
    for `CC` / `ND`, first. In parallel,
@@ -227,11 +229,11 @@ PYPOST-1724 is open. Scope, acceptance criteria, and dependencies are in the
    (Done: measured `CC 1` / `ND 0`, was `43` / `4`; its 17 section-builder helpers are
    registered at `CC <= 7`, `ND <= 2`).
 3. [PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724): `_monitor_loop`
-   decomposition. Unblocked:
-   [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) (`TD-2`) and PYPOST-1723 are
-   Done. PYPOST-1647 lowered `_monitor_loop` to `59` / `8` and registered the deferred-kill
-   helpers (`_escalate_kill`, `_CondemnedProcesses`, `_reap_condemned`) with
-   `Target: PYPOST-1724`.
+   decomposition (Done: measured `CC 2` / `ND 1`, was `59` / `8` after
+   [PYPOST-1647](https://pypost.atlassian.net/browse/PYPOST-1647) and `65` / `10` in the audit;
+   `_MonitorTick` is the per-tick dataclass accumulator, and the 19 private per-check and
+   fan-out helpers are registered at `CC <= 8`, `ND <= 3`, alongside the six PYPOST-1647
+   deferred-kill helpers `_escalate_kill`, `_CondemnedProcesses.*`, and `_reap_condemned`).
 
 `LibraryVariableResolver.resolve_detailed_variables` (`CC 15` / `ND 3`) is not registered yet;
 [PYPOST-1728](https://pypost.atlassian.net/browse/PYPOST-1728) tracks it. Four other
@@ -245,7 +247,11 @@ registered yet (`_on_configure_variables_clicked` `28` / `3` .. `_on_library_pro
 `9` / `4`); [PYPOST-1734](https://pypost.atlassian.net/browse/PYPOST-1734) tracks them.
 `McpServersDialog._builtin_collection_description` (`6` / `4`) and
 `_library_collection_description` (`12` / `4`) are over the `ND` cap;
-[PYPOST-1733](https://pypost.atlassian.net/browse/PYPOST-1733) tracks them.
+[PYPOST-1733](https://pypost.atlassian.net/browse/PYPOST-1733) tracks them. In
+`mcp_process_supervisor.py`, five other functions are over the cap and not registered yet:
+`_attempt_restart` (`23` / `3`), `_apply_ipc_message` (`22` / `3`), `stop_worker` (`18` / `3`),
+`_check_admission` (`14` / `4`), and `get_process_rss_mb` (`5` / `5`);
+[PYPOST-1741](https://pypost.atlassian.net/browse/PYPOST-1741) tracks them.
 
 The PYPOST-687 hotspot `_rewrite_environments` (225 LOC) was split into helpers in PYPOST-730 and is
 now 81 LOC.

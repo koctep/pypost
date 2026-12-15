@@ -139,9 +139,124 @@ nd = 1
 # PYPOST-1717 seed: measured 65 / 10 at ef032ce3; audit (PYPOST-1616) 65 / 10.
 # PYPOST-1647: lowered 65 / 10 -> 59 / 8 after kill escalations moved to
 # _CondemnedProcesses (run after the lock is released; base 87f3c970).
-# Target: PYPOST-1724 (after PYPOST-1723).
-cc = 59
-nd = 8
+# PYPOST-1724: lowered 59 / 8 -> 2 / 1 after per-check helper split (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._monitor_tick"]
+# PYPOST-1724: extracted from _monitor_loop; measured 2 / 2 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 2
+nd = 2
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._inspect_worker"]
+# PYPOST-1724: extracted from _monitor_loop; measured 1 / 0 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._reset_healthy_retry_counter"]
+# PYPOST-1724: extracted from _monitor_loop; measured 6 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 6
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._queue_due_restart"]
+# PYPOST-1724: extracted from _monitor_loop; measured 5 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 5
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._check_unexpected_exit"]
+# PYPOST-1724: extracted from _monitor_loop; measured 7 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 7
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._handle_running_exit"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._fail_running_exit"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._schedule_restart"]
+# PYPOST-1724: extracted from _monitor_loop; measured 1 / 0 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 1
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._running_and_alive"]
+# PYPOST-1724: extracted from _monitor_loop; measured 4 / 0 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 4
+nd = 0
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._check_memory"]
+# PYPOST-1724: extracted from _monitor_loop; measured 5 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 5
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._update_soft_memory_warning"]
+# PYPOST-1724: extracted from _monitor_loop; measured 6 / 2 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 6
+nd = 2
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._enforce_hard_memory_limit"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._check_heartbeat"]
+# PYPOST-1724: extracted from _monitor_loop; measured 8 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 8
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._handle_heartbeat_timeout"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._fail_heartbeat_timeout"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._send_heartbeat_probe"]
+# PYPOST-1724: extracted from _monitor_loop; measured 2 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._fan_out_tick"]
+# PYPOST-1724: extracted from _monitor_loop; measured 3 / 1 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._notify_restarting"]
+# PYPOST-1724: extracted from _monitor_loop; measured 4 / 3 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 4
+nd = 3
+
+[functions."pypost/core/mcp_process_supervisor.py::McpProcessSupervisor._notify_unexpected"]
+# PYPOST-1724: extracted from _monitor_loop; measured 4 / 3 (base c11d6d1a).
+# Target: PYPOST-1724.
+cc = 4
+nd = 3
 
 [functions."pypost/core/mcp_process_supervisor.py::_escalate_kill"]
 # PYPOST-1647: extracted from _monitor_loop (deferred kill escalation); measured 4 / 3

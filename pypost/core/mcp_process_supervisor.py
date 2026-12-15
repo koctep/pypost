@@ -188,6 +188,18 @@ def _reap_condemned(process: Any, slot: _ExitSlot, reaped: threading.Event) -> N
         reaped.set()
 
 
+@dataclass
+class _MonitorTick:
+    """Decisions of one ``_monitor_loop`` tick: made under ``_lock``, acted on after it."""
+
+    now: float
+    condemned: _CondemnedProcesses
+    unexpected: list[tuple[str, _ExitSlot]] = field(default_factory=list)
+    restarting_events: list[tuple[str, int, float, _ExitSlot]] = field(default_factory=list)
+    restart_attempts: list[_WorkerRecord] = field(default_factory=list)
+    readers_to_stop: list[_WorkerRecord] = field(default_factory=list)
+
+
 class McpProcessSupervisor:
     """Owns child PIDs, IPC pipes, and stop escalation for process-mode MCP."""
 
@@ -851,331 +863,425 @@ class McpProcessSupervisor:
     def _monitor_loop(self) -> None:
         """Watch child liveness, reset windows, and backoff retries."""
         while not self._monitor_stop.wait(0.05):
-            now = time.monotonic()
-            unexpected: list[tuple[str, _ExitSlot]] = []
-            restarting_events: list[tuple[str, int, float, _ExitSlot]] = []
-            restart_attempts: list[_WorkerRecord] = []
-            readers_to_stop: list[_WorkerRecord] = []
+            self._monitor_tick(time.monotonic())
 
-            # Kills decided under the lock run in __exit__, after the lock is released.
-            with _CondemnedProcesses() as condemned, self._lock:
-                for instance_id, record in list(self._workers.items()):
-                    # 1. Reset window check for running workers
-                    if (
-                        record.state == "running"
-                        and record.started_at is not None
-                        and (now - record.started_at)
-                        >= self._restart_policy.healthy_reset_window_s
-                        and record.retry_count > 0
-                    ):
-                        prev_count = record.retry_count
-                        uptime_s = now - record.started_at
-                        record.retry_count = 0
-                        pid = record.process.pid if record.process else None
-                        logger.info(
-                            "mcp_worker_restart_counter_reset instance_id=%s "
-                            "pid=%s uptime_s=%.2f previous_retry_count=%d",
-                            instance_id,
-                            pid,
-                            uptime_s,
-                            prev_count,
-                        )
+    def _monitor_tick(self, now: float) -> None:
+        """One watchdog pass: decide under ``_lock``, kill after its release, then fan out."""
+        # Kills decided under the lock run in __exit__, after the lock is released.
+        with _CondemnedProcesses() as condemned, self._lock:
+            tick = _MonitorTick(now, condemned)
+            for instance_id, record in list(self._workers.items()):
+                self._inspect_worker(instance_id, record, tick)
+        self._fan_out_tick(tick)
 
-                    # 2. Check if a restarting worker's backoff deadline has elapsed
-                    if (
-                        record.restarting
-                        and record.next_retry_deadline is not None
-                        and now >= record.next_retry_deadline
-                        and not record.cancel_event.is_set()
-                    ):
-                        record.next_retry_deadline = None
-                        restart_attempts.append(record)
+    def _inspect_worker(
+        self, instance_id: str, record: _WorkerRecord, tick: _MonitorTick
+    ) -> None:
+        """Run checks 1-5 on one record, in order; each sees the earlier checks' writes.
 
-                    # 3. Check for unexpected exits
-                    if (
-                        record.state in ("starting", "running")
-                        and not record.restarting
-                        and record.process is not None
-                        and not record.process.is_alive()
-                    ):
-                        exitcode = record.process.exitcode
-                        exit_slot = _ExitSlot(exitcode)
-                        if record.state == "starting":
-                            # Initial start failure (FR7)
-                            record.state = "failed"
-                            record.last_error = (
-                                f"worker exited during start (exitcode={exitcode})"
-                            )
-                            record.started_event.set()
-                            logger.error(
-                                "mcp_worker_unexpected_exit instance_id=%s "
-                                "pid=%s exitcode=%s prior_state=starting",
-                                instance_id,
-                                record.process.pid,
-                                exitcode,
-                            )
-                        elif record.state == "running":
-                            # Crashed from running state
-                            if (
-                                not self._restart_policy.enabled
-                                or record.retry_count
-                                >= self._restart_policy.max_retries
-                            ):
-                                record.state = "failed"
-                                record.last_error = (
-                                    f"unexpected worker exit (exitcode={exitcode})"
-                                )
-                                if (
-                                    self._restart_policy.enabled
-                                    and record.retry_count
-                                    >= self._restart_policy.max_retries
-                                ):
-                                    logger.error(
-                                        "mcp_worker_restart_exhausted "
-                                        "instance_id=%s attempts=%d "
-                                        "max_retries=%d exitcode=%s",
-                                        instance_id,
-                                        record.retry_count,
-                                        self._restart_policy.max_retries,
-                                        exitcode,
-                                    )
-                                else:
-                                    logger.error(
-                                        "mcp_worker_unexpected_exit "
-                                        "instance_id=%s pid=%s exitcode=%s "
-                                        "prior_state=running",
-                                        instance_id,
-                                        record.process.pid,
-                                        exitcode,
-                                    )
-                                unexpected.append((instance_id, exit_slot))
-                                readers_to_stop.append(record)
-                            else:
-                                record.retry_count += 1
-                                delay_s = self._restart_policy.backoff_for_attempt(
-                                    record.retry_count
-                                )
-                                record.next_retry_deadline = now + delay_s
-                                record.restarting = True
-                                record.state = "starting"
-                                record.cancel_event.clear()
-                                record.started_event.clear()
-                                logger.info(
-                                    "mcp_worker_restart_scheduled "
-                                    "instance_id=%s attempt=%d max_retries=%d "
-                                    "delay_s=%.2f exitcode=%s",
-                                    instance_id,
-                                    record.retry_count,
-                                    self._restart_policy.max_retries,
-                                    delay_s,
-                                    exitcode,
-                                )
-                                restarting_events.append(
-                                    (
-                                        instance_id,
-                                        record.retry_count,
-                                        delay_s,
-                                        exit_slot,
-                                    )
-                                )
-                                readers_to_stop.append(record)
+        Runs under ``_lock``. There is no early return: every check re-reads the record.
+        """
+        self._reset_healthy_retry_counter(instance_id, record, tick.now)
+        self._queue_due_restart(record, tick)
+        self._check_unexpected_exit(instance_id, record, tick)
+        self._check_memory(instance_id, record, tick)
+        self._check_heartbeat(instance_id, record, tick)
 
-                    # 4. Periodic memory sampling and ceiling enforcement
-                    if (
-                        record.state == "running"
-                        and not record.restarting
-                        and record.process is not None
-                        and record.process.is_alive()
-                    ):
-                        pid = record.process.pid
-                        if (
-                            pid is not None
-                            and (now - record.last_rss_sample_at)
-                            >= self._resource_limits.memory_sample_interval_s
-                        ):
-                            record.last_rss_sample_at = now
-                            rss = self._memory_sampler(pid)
-                            record.rss_mb = rss
-                            if rss is not None:
-                                if (
-                                    self._resource_limits.soft_memory_limit_mb > 0.0
-                                    and rss >= self._resource_limits.soft_memory_limit_mb
-                                ):
-                                    if not record.soft_limit_warned:
-                                        logger.warning(
-                                            "mcp_worker_memory_warning instance_id=%s pid=%d "
-                                            "rss_mb=%.1f soft_limit_mb=%.1f",
-                                            instance_id,
-                                            pid,
-                                            rss,
-                                            self._resource_limits.soft_memory_limit_mb,
-                                        )
-                                        record.soft_limit_warned = True
-                                elif (
-                                    self._resource_limits.soft_memory_limit_mb > 0.0
-                                    and rss < self._resource_limits.soft_memory_limit_mb
-                                ):
-                                    record.soft_limit_warned = False
+    def _reset_healthy_retry_counter(
+        self, instance_id: str, record: _WorkerRecord, now: float
+    ) -> None:
+        """Check 1: reset the retry counter of a worker running past the healthy window."""
+        if not (
+            record.state == "running"
+            and record.started_at is not None
+            and (now - record.started_at)
+            >= self._restart_policy.healthy_reset_window_s
+            and record.retry_count > 0
+        ):
+            return
+        prev_count = record.retry_count
+        uptime_s = now - record.started_at
+        record.retry_count = 0
+        pid = record.process.pid if record.process else None
+        logger.info(
+            "mcp_worker_restart_counter_reset instance_id=%s "
+            "pid=%s uptime_s=%.2f previous_retry_count=%d",
+            instance_id,
+            pid,
+            uptime_s,
+            prev_count,
+        )
 
-                                if (
-                                    self._resource_limits.hard_memory_limit_mb > 0.0
-                                    and rss >= self._resource_limits.hard_memory_limit_mb
-                                ):
-                                    logger.error(
-                                        "mcp_worker_memory_exceeded instance_id=%s pid=%d "
-                                        "rss_mb=%.1f hard_limit_mb=%.1f",
-                                        instance_id,
-                                        pid,
-                                        rss,
-                                        self._resource_limits.hard_memory_limit_mb,
-                                    )
-                                    record.state = "failed"
-                                    record.last_error = "memory_limit_exceeded"
-                                    record.restarting = False
-                                    record.cancel_event.set()
-                                    record.next_retry_deadline = None
-                                    exit_slot = condemned.add(record.process, record.reaped)
-                                    readers_to_stop.append(record)
-                                    unexpected.append((instance_id, exit_slot))
+    def _queue_due_restart(self, record: _WorkerRecord, tick: _MonitorTick) -> None:
+        """Check 2: queue a restarting worker whose backoff deadline has elapsed."""
+        if not (
+            record.restarting
+            and record.next_retry_deadline is not None
+            and tick.now >= record.next_retry_deadline
+            and not record.cancel_event.is_set()
+        ):
+            return
+        record.next_retry_deadline = None
+        tick.restart_attempts.append(record)
 
-                    # 5. Active HEARTBEAT watchdog checks
-                    if (
-                        self._heartbeat_policy.enabled
-                        and record.state == "running"
-                        and not record.restarting
-                        and record.process is not None
-                        and record.process.is_alive()
-                    ):
-                        if (
-                            record.pending_heartbeat_nonce is not None
-                            and (now - record.pending_heartbeat_sent_at)
-                            > self._heartbeat_policy.timeout_s
-                        ):
-                            logger.error(
-                                "mcp_worker_heartbeat_timeout instance_id=%s pid=%s "
-                                "timeout_s=%.2f",
-                                instance_id,
-                                record.process.pid,
-                                self._heartbeat_policy.timeout_s,
-                            )
-                            exit_slot = condemned.add(record.process, record.reaped)
-                            record.pending_heartbeat_nonce = None
-                            record.pending_heartbeat_sent_at = 0.0
-                            record.last_error = (
-                                f"heartbeat timeout ({self._heartbeat_policy.timeout_s}s)"
-                            )
-                            if (
-                                self._restart_policy.enabled
-                                and record.retry_count < self._restart_policy.max_retries
-                            ):
-                                record.retry_count += 1
-                                delay_s = self._restart_policy.backoff_for_attempt(
-                                    record.retry_count
-                                )
-                                record.next_retry_deadline = now + delay_s
-                                record.restarting = True
-                                record.state = "starting"
-                                record.cancel_event.clear()
-                                record.started_event.clear()
-                                # Logged after the kill, with the exitcode appended (FR-S3).
-                                exit_slot.log = (
-                                    logging.INFO,
-                                    "mcp_worker_restart_scheduled instance_id=%s attempt=%d "
-                                    "max_retries=%d delay_s=%.2f exitcode=%s "
-                                    "reason=heartbeat_timeout",
-                                    (
-                                        instance_id,
-                                        record.retry_count,
-                                        self._restart_policy.max_retries,
-                                        delay_s,
-                                    ),
-                                )
-                                restarting_events.append(
-                                    (
-                                        instance_id,
-                                        record.retry_count,
-                                        delay_s,
-                                        exit_slot,
-                                    )
-                                )
-                                readers_to_stop.append(record)
-                            else:
-                                record.state = "failed"
-                                record.restarting = False
-                                record.cancel_event.set()
-                                record.next_retry_deadline = None
-                                if (
-                                    self._restart_policy.enabled
-                                    and record.retry_count >= self._restart_policy.max_retries
-                                ):
-                                    exit_slot.log = (
-                                        logging.ERROR,
-                                        "mcp_worker_restart_exhausted instance_id=%s "
-                                        "attempts=%d max_retries=%d exitcode=%s",
-                                        (
-                                            instance_id,
-                                            record.retry_count,
-                                            self._restart_policy.max_retries,
-                                        ),
-                                    )
-                                unexpected.append((instance_id, exit_slot))
-                                readers_to_stop.append(record)
-                        elif (
-                            record.pending_heartbeat_nonce is None
-                            and (
-                                record.last_heartbeat_sent_at == 0.0
-                                or (now - record.last_heartbeat_sent_at)
-                                >= self._heartbeat_policy.interval_s
-                            )
-                        ):
-                            nonce = uuid.uuid4().hex[:16]
-                            record.pending_heartbeat_nonce = nonce
-                            record.pending_heartbeat_sent_at = now
-                            record.last_heartbeat_sent_at = now
-                            try:
-                                record.parent_conn.send(
-                                    make_message("HEARTBEAT", nonce=nonce)
-                                )
-                            except (BrokenPipeError, OSError, EOFError, ValueError):
-                                pass
+    def _check_unexpected_exit(
+        self, instance_id: str, record: _WorkerRecord, tick: _MonitorTick
+    ) -> None:
+        """Check 3: handle a worker whose process exited while starting or running."""
+        if not (
+            record.state in ("starting", "running")
+            and not record.restarting
+            and record.process is not None
+            and not record.process.is_alive()
+        ):
+            return
+        exitcode = record.process.exitcode
+        exit_slot = _ExitSlot(exitcode)
+        if record.state == "starting":
+            # Initial start failure (FR7)
+            record.state = "failed"
+            record.last_error = f"worker exited during start (exitcode={exitcode})"
+            record.started_event.set()
+            logger.error(
+                "mcp_worker_unexpected_exit instance_id=%s "
+                "pid=%s exitcode=%s prior_state=starting",
+                instance_id,
+                record.process.pid,
+                exitcode,
+            )
+        elif record.state == "running":
+            # Crashed from running state
+            self._handle_running_exit(instance_id, record, exitcode, exit_slot, tick)
 
-            # Stop dead readers outside the lock
-            for rec in readers_to_stop:
-                self._stop_reader(rec)
+    def _handle_running_exit(
+        self,
+        instance_id: str,
+        record: _WorkerRecord,
+        exitcode: int | None,
+        exit_slot: _ExitSlot,
+        tick: _MonitorTick,
+    ) -> None:
+        """Check 3, running: schedule a restart and log it at once, or mark the worker failed."""
+        if (
+            not self._restart_policy.enabled
+            or record.retry_count >= self._restart_policy.max_retries
+        ):
+            self._fail_running_exit(instance_id, record, exitcode, exit_slot, tick)
+            return
+        delay_s = self._schedule_restart(record, tick.now)
+        logger.info(
+            "mcp_worker_restart_scheduled "
+            "instance_id=%s attempt=%d max_retries=%d "
+            "delay_s=%.2f exitcode=%s",
+            instance_id,
+            record.retry_count,
+            self._restart_policy.max_retries,
+            delay_s,
+            exitcode,
+        )
+        tick.restarting_events.append(
+            (
+                instance_id,
+                record.retry_count,
+                delay_s,
+                exit_slot,
+            )
+        )
+        tick.readers_to_stop.append(record)
 
-            # Callbacks outside the lock
-            for instance_id, attempt, delay_s, exit_slot in restarting_events:
-                if self._on_worker_restarting is not None:
-                    try:
-                        self._on_worker_restarting(
-                            instance_id, attempt, delay_s, exit_slot.value
-                        )
-                    except Exception:
-                        logger.exception(
-                            "mcp_supervisor_restarting_callback_error "
-                            "instance_id=%s",
-                            instance_id,
-                        )
+    def _fail_running_exit(
+        self,
+        instance_id: str,
+        record: _WorkerRecord,
+        exitcode: int | None,
+        exit_slot: _ExitSlot,
+        tick: _MonitorTick,
+    ) -> None:
+        """Check 3, running, no restart: mark failed, log, queue the notification."""
+        record.state = "failed"
+        record.last_error = f"unexpected worker exit (exitcode={exitcode})"
+        if (
+            self._restart_policy.enabled
+            and record.retry_count >= self._restart_policy.max_retries
+        ):
+            logger.error(
+                "mcp_worker_restart_exhausted "
+                "instance_id=%s attempts=%d "
+                "max_retries=%d exitcode=%s",
+                instance_id,
+                record.retry_count,
+                self._restart_policy.max_retries,
+                exitcode,
+            )
+        else:
+            logger.error(
+                "mcp_worker_unexpected_exit "
+                "instance_id=%s pid=%s exitcode=%s "
+                "prior_state=running",
+                instance_id,
+                record.process.pid,
+                exitcode,
+            )
+        tick.unexpected.append((instance_id, exit_slot))
+        tick.readers_to_stop.append(record)
 
-            for instance_id, exit_slot in unexpected:
-                if self._on_unexpected_exit is not None:
-                    try:
-                        self._on_unexpected_exit(instance_id, exit_slot.value)
-                    except Exception:
-                        logger.exception(
-                            "mcp_supervisor_unexpected_exit_callback_error "
-                            "instance_id=%s",
-                            instance_id,
-                        )
+    def _schedule_restart(self, record: _WorkerRecord, now: float) -> float:
+        """Write the restart schedule of ``record``; return the backoff delay.
 
-            # Launch restart attempts asynchronously
-            for rec in restart_attempts:
-                threading.Thread(
-                    target=self._attempt_restart,
-                    args=(rec,),
-                    name=f"mcp-restart-{rec.instance_id}",
-                    daemon=True,
-                ).start()
+        Only the record writes: logging and queueing stay with the callers, whose log
+        timings differ (immediate for check 3, deferred for check 5).
+        """
+        record.retry_count += 1
+        delay_s = self._restart_policy.backoff_for_attempt(record.retry_count)
+        record.next_retry_deadline = now + delay_s
+        record.restarting = True
+        record.state = "starting"
+        record.cancel_event.clear()
+        record.started_event.clear()
+        return delay_s
+
+    @staticmethod
+    def _running_and_alive(record: _WorkerRecord) -> bool:
+        """Liveness guard of checks 4 and 5: ``process.is_alive()``, not ``self.is_alive``."""
+        return (
+            record.state == "running"
+            and not record.restarting
+            and record.process is not None
+            and record.process.is_alive()
+        )
+
+    def _check_memory(
+        self, instance_id: str, record: _WorkerRecord, tick: _MonitorTick
+    ) -> None:
+        """Check 4: sample RSS when due, then apply the soft and hard memory rules."""
+        if not self._running_and_alive(record):
+            return
+        pid = record.process.pid
+        if not (
+            pid is not None
+            and (tick.now - record.last_rss_sample_at)
+            >= self._resource_limits.memory_sample_interval_s
+        ):
+            return
+        record.last_rss_sample_at = tick.now
+        rss = self._memory_sampler(pid)
+        record.rss_mb = rss
+        if rss is None:
+            return
+        self._update_soft_memory_warning(instance_id, record, pid, rss)
+        self._enforce_hard_memory_limit(instance_id, record, pid, rss, tick)
+
+    def _update_soft_memory_warning(
+        self, instance_id: str, record: _WorkerRecord, pid: int, rss: float
+    ) -> None:
+        """Check 4, soft rule: warn once above the soft limit; re-arm below it."""
+        if (
+            self._resource_limits.soft_memory_limit_mb > 0.0
+            and rss >= self._resource_limits.soft_memory_limit_mb
+        ):
+            if not record.soft_limit_warned:
+                logger.warning(
+                    "mcp_worker_memory_warning instance_id=%s pid=%d "
+                    "rss_mb=%.1f soft_limit_mb=%.1f",
+                    instance_id,
+                    pid,
+                    rss,
+                    self._resource_limits.soft_memory_limit_mb,
+                )
+                record.soft_limit_warned = True
+        elif (
+            self._resource_limits.soft_memory_limit_mb > 0.0
+            and rss < self._resource_limits.soft_memory_limit_mb
+        ):
+            record.soft_limit_warned = False
+
+    def _enforce_hard_memory_limit(
+        self,
+        instance_id: str,
+        record: _WorkerRecord,
+        pid: int,
+        rss: float,
+        tick: _MonitorTick,
+    ) -> None:
+        """Check 4, hard rule: mark the worker failed and condemn its process."""
+        if not (
+            self._resource_limits.hard_memory_limit_mb > 0.0
+            and rss >= self._resource_limits.hard_memory_limit_mb
+        ):
+            return
+        logger.error(
+            "mcp_worker_memory_exceeded instance_id=%s pid=%d "
+            "rss_mb=%.1f hard_limit_mb=%.1f",
+            instance_id,
+            pid,
+            rss,
+            self._resource_limits.hard_memory_limit_mb,
+        )
+        record.state = "failed"
+        record.last_error = "memory_limit_exceeded"
+        record.restarting = False
+        record.cancel_event.set()
+        record.next_retry_deadline = None
+        exit_slot = tick.condemned.add(record.process, record.reaped)
+        tick.readers_to_stop.append(record)
+        tick.unexpected.append((instance_id, exit_slot))
+
+    def _check_heartbeat(
+        self, instance_id: str, record: _WorkerRecord, tick: _MonitorTick
+    ) -> None:
+        """Check 5: act on a timed-out HEARTBEAT, or send the next probe when due."""
+        if not (self._heartbeat_policy.enabled and self._running_and_alive(record)):
+            return
+        if (
+            record.pending_heartbeat_nonce is not None
+            and (tick.now - record.pending_heartbeat_sent_at)
+            > self._heartbeat_policy.timeout_s
+        ):
+            self._handle_heartbeat_timeout(instance_id, record, tick)
+        elif (
+            record.pending_heartbeat_nonce is None
+            and (
+                record.last_heartbeat_sent_at == 0.0
+                or (tick.now - record.last_heartbeat_sent_at)
+                >= self._heartbeat_policy.interval_s
+            )
+        ):
+            self._send_heartbeat_probe(record, tick.now)
+
+    def _handle_heartbeat_timeout(
+        self, instance_id: str, record: _WorkerRecord, tick: _MonitorTick
+    ) -> None:
+        """Check 5, timeout: condemn the process, then schedule a restart or fail."""
+        logger.error(
+            "mcp_worker_heartbeat_timeout instance_id=%s pid=%s "
+            "timeout_s=%.2f",
+            instance_id,
+            record.process.pid,
+            self._heartbeat_policy.timeout_s,
+        )
+        exit_slot = tick.condemned.add(record.process, record.reaped)
+        record.pending_heartbeat_nonce = None
+        record.pending_heartbeat_sent_at = 0.0
+        record.last_error = f"heartbeat timeout ({self._heartbeat_policy.timeout_s}s)"
+        if (
+            self._restart_policy.enabled
+            and record.retry_count < self._restart_policy.max_retries
+        ):
+            delay_s = self._schedule_restart(record, tick.now)
+            # Logged after the kill, with the exitcode appended (FR-S3).
+            exit_slot.log = (
+                logging.INFO,
+                "mcp_worker_restart_scheduled instance_id=%s attempt=%d "
+                "max_retries=%d delay_s=%.2f exitcode=%s "
+                "reason=heartbeat_timeout",
+                (
+                    instance_id,
+                    record.retry_count,
+                    self._restart_policy.max_retries,
+                    delay_s,
+                ),
+            )
+            tick.restarting_events.append(
+                (
+                    instance_id,
+                    record.retry_count,
+                    delay_s,
+                    exit_slot,
+                )
+            )
+            tick.readers_to_stop.append(record)
+        else:
+            self._fail_heartbeat_timeout(instance_id, record, exit_slot, tick)
+
+    def _fail_heartbeat_timeout(
+        self,
+        instance_id: str,
+        record: _WorkerRecord,
+        exit_slot: _ExitSlot,
+        tick: _MonitorTick,
+    ) -> None:
+        """Check 5, timeout without restart: mark failed; defer the exhausted line."""
+        record.state = "failed"
+        record.restarting = False
+        record.cancel_event.set()
+        record.next_retry_deadline = None
+        if (
+            self._restart_policy.enabled
+            and record.retry_count >= self._restart_policy.max_retries
+        ):
+            exit_slot.log = (
+                logging.ERROR,
+                "mcp_worker_restart_exhausted instance_id=%s "
+                "attempts=%d max_retries=%d exitcode=%s",
+                (
+                    instance_id,
+                    record.retry_count,
+                    self._restart_policy.max_retries,
+                ),
+            )
+        tick.unexpected.append((instance_id, exit_slot))
+        tick.readers_to_stop.append(record)
+
+    def _send_heartbeat_probe(self, record: _WorkerRecord, now: float) -> None:
+        """Check 5, send: record a fresh nonce and send HEARTBEAT on the worker pipe.
+
+        Sends on ``parent_conn`` directly (not ``_send``, which takes ``_lock``).
+        """
+        nonce = uuid.uuid4().hex[:16]
+        record.pending_heartbeat_nonce = nonce
+        record.pending_heartbeat_sent_at = now
+        record.last_heartbeat_sent_at = now
+        try:
+            record.parent_conn.send(make_message("HEARTBEAT", nonce=nonce))
+        except (BrokenPipeError, OSError, EOFError, ValueError):
+            pass
+
+    def _fan_out_tick(self, tick: _MonitorTick) -> None:
+        """Act on a tick's decisions once ``_lock`` is released and the condemned kills ran."""
+        # Stop dead readers outside the lock
+        for rec in tick.readers_to_stop:
+            self._stop_reader(rec)
+
+        # Callbacks outside the lock
+        self._notify_restarting(tick)
+        self._notify_unexpected(tick)
+
+        # Launch restart attempts asynchronously
+        for rec in tick.restart_attempts:
+            threading.Thread(
+                target=self._attempt_restart,
+                args=(rec,),
+                name=f"mcp-restart-{rec.instance_id}",
+                daemon=True,
+            ).start()
+
+    def _notify_restarting(self, tick: _MonitorTick) -> None:
+        """Call ``on_worker_restarting`` per scheduled restart; log a callback error."""
+        for instance_id, attempt, delay_s, exit_slot in tick.restarting_events:
+            if self._on_worker_restarting is not None:
+                try:
+                    self._on_worker_restarting(
+                        instance_id, attempt, delay_s, exit_slot.value
+                    )
+                except Exception:
+                    logger.exception(
+                        "mcp_supervisor_restarting_callback_error "
+                        "instance_id=%s",
+                        instance_id,
+                    )
+
+    def _notify_unexpected(self, tick: _MonitorTick) -> None:
+        """Call ``on_unexpected_exit`` per failed worker; log a callback error."""
+        for instance_id, exit_slot in tick.unexpected:
+            if self._on_unexpected_exit is not None:
+                try:
+                    self._on_unexpected_exit(instance_id, exit_slot.value)
+                except Exception:
+                    logger.exception(
+                        "mcp_supervisor_unexpected_exit_callback_error "
+                        "instance_id=%s",
+                        instance_id,
+                    )
 
     def _attempt_restart(self, record: _WorkerRecord) -> None:
         instance_id = record.instance_id

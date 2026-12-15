@@ -29,7 +29,7 @@ make check                   # lint, check-complexity, test, verify-ai-tasks
 Successful check output is a single summary line:
 
 ```text
-check-complexity: 92 entries checked, 0 violations
+check-complexity: 111 entries checked, 0 violations
 ```
 
 A failing check prints one line per violation, in sorted key order, `CC` before `ND` for the
@@ -39,7 +39,7 @@ same key, then the summary:
 pypost/x.py::A.f: CC 17 exceeds cap 14
 pypost/x.py::A.f: ND 4 exceeds cap 3
 pypost/y.py::g: not found
-check-complexity: 92 entries checked, 3 violations
+check-complexity: 111 entries checked, 3 violations
 ```
 
 The report lists every function of the module, nested defs included, in source order (output
@@ -165,7 +165,7 @@ The gate checks caps, not their history. Review enforces the policy:
 
 ## Refactoring a Registered Function
 
-The PYPOST-1648 children PYPOST-1718..PYPOST-1724 (PYPOST-1723, Done, is tests only and owns
+The PYPOST-1648 children PYPOST-1718..PYPOST-1724 (all Done; PYPOST-1723 is tests only and owns
 no entry), and any other change that decomposes a registered function, update the registry in the
 same change as the code. The `Target:` comment of each entry names the child that owns it:
 
@@ -176,8 +176,8 @@ same change as the code. The `Target:` comment of each entry names the child tha
 | `worker_main` and `worker_main.<locals>._send_ipc` | PYPOST-1720 (Done: `worker_main` `4 / 2`; `_send_ipc` closure removed, replaced by `_WorkerSession.send`) |
 | `MCPServerRegistry.reconcile_references` | PYPOST-1721 (Done: `reconcile_references` `3 / 2`; nine helpers `_unresolved_reference` .. `_fail_unresolved_reference` registered) |
 | `_McpServerEditor.__init__` | PYPOST-1722 (Done: `__init__` `1 / 0`; 17 helpers `_init_state` .. `_apply_initial_state` registered) |
-| `McpProcessSupervisor._monitor_loop` | PYPOST-1724 (open; unblocked). PYPOST-1723 Done: characterization suite `tests/test_mcp_monitor_loop_characterization.py`. PYPOST-1647 Done: entry lowered `65 / 10` -> `59 / 8` |
-| `_escalate_kill`, `_CondemnedProcesses.__init__` / `__enter__` / `add` / `__exit__`, `_reap_condemned` | PYPOST-1724 (added by PYPOST-1647 at measured values; `_monitor_loop` decomposition material) |
+| `McpProcessSupervisor._monitor_loop` | PYPOST-1724 (Done: `_monitor_loop` `2 / 1`, lowered from `59 / 8` after PYPOST-1647 and `65 / 10` audit; 19 helpers `_monitor_tick` .. `_notify_unexpected` registered at `CC <= 8`, `ND <= 3`). PYPOST-1723 Done: characterization suite `tests/test_mcp_monitor_loop_characterization.py` |
+| `_escalate_kill`, `_CondemnedProcesses.__init__` / `__enter__` / `add` / `__exit__`, `_reap_condemned` | PYPOST-1724 (Done: added by PYPOST-1647 at measured values, `CC <= 4`, `ND <= 3`; kept verbatim by PYPOST-1724) |
 | 13 `MCPServerRegistry` claim / runner helpers (`_claim_stop` .. `_current_instance_for_worker`) | PYPOST-1647 (Done: registered at measured values, `CC <= 4`, `ND <= 2`; see [Lock Discipline](lock_discipline.md)) |
 
 Steps:

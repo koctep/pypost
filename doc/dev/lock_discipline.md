@@ -39,15 +39,20 @@ Lock order, with no reverse edge:
 
 ## L1: supervisor — deferred kills
 
-`_monitor_loop` enters `with _CondemnedProcesses() as condemned, self._lock:`. The lock exits
-first, so queued kills run after L1 is released, on a normal exit and on a raise.
+`_monitor_tick` (called each 50 ms tick by `_monitor_loop`, split in
+[PYPOST-1724](https://pypost.atlassian.net/browse/PYPOST-1724)) enters
+`with _CondemnedProcesses() as condemned, self._lock:` and passes a `_MonitorTick` accumulator
+through `_inspect_worker` to checks 1–5. The lock exits first, so queued kills run in
+`_CondemnedProcesses.__exit__` after L1 is released, on a normal exit and on a raise, before
+`_fan_out_tick` runs.
 
-- Checks 4 (hard RSS limit) and 5 (heartbeat timeout) call `condemned.add(record.process,
-  record.reaped)`; the state write (`failed` / `starting`) and `last_error` stay under L1 at
-  decision time.
-- `add` returns an `_ExitSlot`. The tick fan-out reads `slot.value`, which `__exit__` fills
-  after `_escalate_kill` (`terminate`, `join(0.2)`, then `kill`, `join(0.2)`). The check-5
-  `restart_scheduled` / `restart_exhausted` lines are logged then, with the exitcode appended.
+- Checks 4 (`_enforce_hard_memory_limit`) and 5 (`_handle_heartbeat_timeout`) call
+  `tick.condemned.add(record.process, record.reaped)`; the state write (`failed` / `starting`)
+  and `last_error` stay under L1 at decision time.
+- `add` returns an `_ExitSlot`. `_fan_out_tick` (via `_notify_restarting` /
+  `_notify_unexpected`) reads `slot.value`, which `__exit__` fills after `_escalate_kill`
+  (`terminate`, `join(0.2)`, then `kill`, `join(0.2)`). The check-5 `restart_scheduled` /
+  `restart_exhausted` lines are logged then, with the exitcode appended.
 - Order after the lock: kills, then reader stops, then restarting callbacks, unexpected-exit
   callbacks, and restart threads.
 - A failing reap is contained per entry (`mcp_worker_condemned_reap_error`); `__exit__` sets
@@ -64,7 +69,8 @@ reap is pending, otherwise it waits on the event **without** L1 and retries. A r
 never sees `failed` for a worker that is still alive, as before the change.
 
 - Never call these readers on the monitor thread between `add` and `__exit__` (for example from
-  an `rss_sampler`): the thread would wait for its own reap.
+  an `rss_sampler` or any lock-phase helper under `_inspect_worker`): the thread would wait for
+  its own reap.
 - Never call them under L2: the bounded wait (two 0.2 s joins) would stall L2. The registry reads
   runner liveness after releasing L2 (`_install_process_runner`, `_active_process_runner`).
 
@@ -200,7 +206,7 @@ Each probe holds a fake's blocking call (or a slot) and, from another thread, do
 | `tests/test_env_presenter_lock_discipline.py` | E1-E4 (presenter I/O, emits, dialog, creation after L3), E5 (slot sees new variables), G1-G3 (gateway emits and finish after L4; coalescing) |
 
 The monitor loop
-[characterization suite](mcp_process_isolation.md#monitor-loop-characterization-suite-pypost-1723)
+[characterization suite](mcp_process_isolation.md#monitor-loop-characterization-suite-pypost-1723-pypost-1724)
 passes unchanged. Design: [20-architecture.md](../../ai-tasks/PYPOST-1647/20-architecture.md).
 
 ## Related documentation

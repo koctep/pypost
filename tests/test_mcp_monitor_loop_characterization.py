@@ -1522,3 +1522,104 @@ def test_uncaught_tick_exception_sources(
     assert w0.next_retry_deadline is None
     assert h.restarts.records == []
     assert lines(caplog) == [("ERROR", unexpected_line("w1", 1, "running"))]
+
+
+# --------------------------------------------------------------------------- PYPOST-1724 adds
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("memory", (False, "failed")),
+        ("heartbeat", (False, "starting")),
+        ("exit", (True, "starting")),
+    ],
+)
+def test_reaped_cleared_during_lock_phase_only_for_condemned(
+    case: str, expected: tuple[bool, str], make_harness: Callable[..., Harness]
+) -> None:
+    """CH-45 (PYPOST-1724 FR-13): checks 4 / 5 clear ``reaped`` under the lock; check 3 not.
+
+    A probe worker inserted after ``w1`` samples ``w1`` from the sampler callback, i.e. in the
+    same tick and under ``_lock``, after ``w1``'s checks ran.
+    """
+    if case == "memory":
+        h = hard_harness(make_harness)
+        h.rss.script(PID, 250.0)
+        w1 = running(h)
+    elif case == "heartbeat":
+        h = make_harness(hb=heartbeat(enabled=True))
+        w1 = stale(h)
+    else:
+        h = make_harness()
+        w1 = crashed(h)
+    seen: list[tuple[bool, str]] = []
+    NowProbe(h, hook=lambda _now: seen.append((w1.reaped.is_set(), w1.state)))
+    run_ticks(h, 1)
+    assert seen == [expected]
+    assert w1.reaped.is_set()
+    assert (("w1", "terminate") in h.journal.items) is (case != "exit")
+
+
+class LockProbeLogHandler(logging.Handler):
+    """Journals ``("log", level, message, lock_held)`` for each supervisor line (CH-46)."""
+
+    def __init__(self, h: Harness) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._h = h
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == LOGGER:
+            held = not lock_acquirable(self._h.sup._lock)
+            self._h.journal.add("log", record.levelname, record.getMessage(), held)
+
+
+@pytest.mark.parametrize("case", ["hb_scheduled", "hb_exhausted", "exit_scheduled"])
+def test_log_timing_vs_kill_and_fan_out(case: str, make_harness: Callable[..., Harness]) -> None:
+    """CH-46 (PYPOST-1724 FR-13): check-3 line immediate under the lock; check-5 deferred.
+
+    The deferred check-5 line is logged after the kill and after the lock is released, but
+    before the reader close and the callback; the check-3 line is logged while ``_lock`` is
+    held, before any fan-out effect.
+    """
+    hb_line = ("log", "ERROR", HB_TIMEOUT_LINE, True)
+    if case == "exit_scheduled":
+        h = make_harness()
+        crashed(h)
+        expected = [
+            ("log", "INFO", restart_line("w1", 1, "0.25", 1), True),
+            ("w1", "close"),
+            ("cb_restarting", "w1", 1, 0.25, 1),
+        ]
+    elif case == "hb_scheduled":
+        h = make_harness(hb=heartbeat(enabled=True))
+        stale(h)
+        expected = [
+            hb_line,
+            ("w1", "terminate"),
+            ("w1", "join", 0.2),
+            ("log", "INFO", restart_line("w1", 1, "0.25", -15, hb=True), False),
+            ("w1", "close"),
+            ("cb_restarting", "w1", 1, 0.25, -15),
+        ]
+    else:
+        h = make_harness(hb=heartbeat(enabled=True))
+        stale(h, retry_count=3, on_terminate="ignore")
+        expected = [
+            hb_line,
+            ("w1", "terminate"),
+            ("w1", "join", 0.2),
+            ("w1", "kill"),
+            ("w1", "join", 0.2),
+            ("log", "ERROR", exhausted_line("w1", 3, -9), False),
+            ("w1", "close"),
+            ("cb_unexpected", "w1", -9),
+        ]
+    handler = LockProbeLogHandler(h)
+    module_logger = logging.getLogger(LOGGER)
+    module_logger.addHandler(handler)
+    try:
+        run_ticks(h, 1)
+    finally:
+        module_logger.removeHandler(handler)
+    assert h.journal.items == expected
