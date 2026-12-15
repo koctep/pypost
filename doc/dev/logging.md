@@ -60,6 +60,115 @@ Example (INFO):
 | Legacy modules | Human-readable prefix | See [Legacy migration](#legacy-migration) |
 | Uvicorn (metrics/MCP threads) | Uvicorn default | Uses `log_config=None` (PYPOST-1081); see [Test Log Guardrails](test_log_guardrails.md) |
 
+## Execution Identifiers
+
+PyPost correlates related log lines across UI, worker-thread, service, async, and IPC boundaries
+using a single canonical `key=value` field: `execution_id` (`EXECUTION_ID_FIELD = "execution_id"`
+in `pypost/core/execution_context.py`).
+
+This section defines the shared execution-identifier helper and cross-boundary propagation contract
+introduced in `PYPOST-1742`. Per-chain runtime instrumentation and `## Domain Event Catalog` row
+updates land separately in `PYPOST-1743`–`PYPOST-1746`.
+
+### Canonical field and token format
+
+- **Field name**: `execution_id` (`execution_id=<value>`), matching the observability audit `M-10`
+  identifier pattern (`\b([a-z_]*_id|generation|pid)=`) without colliding with entity identifiers
+  (`request_id`, `instance_id`, `library_id`, `session_id`, `connection_id`, `generation`, `pid`).
+- **Token format**: 16-character lowercase hexadecimal string (`^[0-9a-f]{16}$`), minted via
+  `uuid.uuid4().hex[:16]` (64 bits of randomness).
+- **Privacy and safety**: execution identifiers are random, opaque, non-secret tokens containing no
+  user data, URLs, headers, or credentials. They are safe to log at every log level (`DEBUG`
+  through `ERROR`).
+- **Whitespace normalization**: helper functions strip leading/trailing whitespace and collapse
+  empty or whitespace-only strings (`""`, `"   "`) to unbound (`None`) so malformed `execution_id=`
+  tokens are never emitted. Non-empty custom opaque strings (such as readable test IDs) are
+  accepted without raising.
+
+### Unbound fallback and optional suffix formatting
+
+Formatting helpers resolve an explicit non-blank argument first, then the active `ContextVar`, and
+finally the unbound fallback:
+
+| Formatting rule | Helper | Bound output | Unbound output | Typical use |
+| --- | --- | --- | --- | --- |
+| Always-present placeholder | `execution_id_or_dash(execution_id=None)` | `<eid>` (e.g. `a1b2c3d4e5f60718`) | `"-"` | Standard `execution_id=%s` log sites so message shape stays uniform outside an operation start (for example in isolated unit tests). |
+| Optional trailing suffix | `execution_id_suffix(execution_id=None)` | `" execution_id=<eid>"` | `""` | Characterization-sensitive or legacy optional-IPC log sites using `%s` without adding call-site branches. |
+
+```python
+from pypost.core.execution_context import execution_id_or_dash, execution_id_suffix
+
+logger.info(
+    "request_send_initiated method=%s url=%s execution_id=%s",
+    method,
+    url,
+    execution_id_or_dash(),
+)
+
+logger.info(
+    "mcp_worker_ready pid=%d%s",
+    pid,
+    execution_id_suffix(),
+)
+```
+
+Both helpers are straight-line calls (`+0 CC / +0 ND` at call sites), allowing complexity-capped
+callers to include `execution_id` without introducing `if` or conditional branches.
+
+### Helper module (`pypost/core/execution_context.py`)
+
+`pypost/core/execution_context.py` uses Python standard-library modules only (`collections.abc`,
+`contextlib`, `contextvars`, `typing`, `uuid`) and imports **zero `PySide6` or third-party
+modules**. It is safe to import in headless spawned MCP worker processes and core unit tests.
+
+All 8 public symbols in `__all__`:
+
+| Symbol | Signature | Behavior |
+| --- | --- | --- |
+| `EXECUTION_ID_FIELD` | `Final[str] = "execution_id"` | Canonical log and IPC field name. |
+| `new_execution_id` | `() -> str` | Mints a fresh 16-character lowercase hex identifier (`^[0-9a-f]{16}$`). |
+| `get_execution_id` | `() -> str \| None` | Returns the active context's `execution_id`, or `None` when unbound. |
+| `execution_id_or_dash` | `(execution_id: str \| None = None) -> str` | Returns explicit non-blank `execution_id`, else active context ID, else `"-"`. |
+| `execution_id_suffix` | `(execution_id: str \| None = None) -> str` | Returns `" execution_id=<eid>"` for explicit or active ID, else `""`. |
+| `execution_context` | `(execution_id: str \| None = None) -> Iterator[str]` | Binds normalized `execution_id` (or mints a fresh one when `None`/blank), yields it, and resets the `ContextVar` token in `finally` on normal exit and exception. |
+| `ensure_execution_context` | `(execution_id: str \| None = None) -> Iterator[str]` | Reuses an active outer `execution_id` when omitted/`None`/blank, overrides when explicit non-blank ID is given, or mints when unbound; always resets in `finally`. |
+| `optional_execution_context` | `(execution_id: str \| None) -> Iterator[str \| None]` | Binds and resets when `execution_id` is non-blank. When `None` or blank, acts as a **strict no-op**: yields `None` without calling `.set()` or minting a random ID, leaving an unset context unset and an active outer context untouched. |
+
+### Operation starts
+
+Every end-to-end operation mints a fresh `execution_id` at one of four operation starts. The table
+below defines the contract; per-chain runtime instrumentation lands in the listed follow-up issues:
+
+| Operation start | Minting entry point | Downstream chain | Runtime instrumentation |
+| --- | --- | --- | --- |
+| **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` | `PYPOST-1743` |
+| **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` |
+| **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` |
+| **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` |
+
+### Cross-boundary propagation rules
+
+Because Python `contextvars` do not cross OS threads or spawned processes automatically, callers
+must follow the propagation rule matching each boundary:
+
+| Boundary | Propagation mechanism | Rules and hygiene |
+| --- | --- | --- |
+| **Same-thread sync and async calls** | Process-local `ContextVar[str \| None]` (`_current_execution_id`) | Propagates automatically down synchronous stacks and within an `asyncio` task without changing `@runtime_checkable` protocol signatures (`ExecuteRequestProtocol`, `HTTPClientProtocol`). Layered facades/services join via `ensure_execution_context()`. Concurrent `asyncio.gather` tasks stay isolated; `try...finally` token resets prevent bleeding across recycled tasks. |
+| **Async coroutine → threadpool** | `starlette.concurrency.run_in_threadpool` (AnyIO `to_thread.run_sync`) | AnyIO snapshots the caller's context via `contextvars.copy_context()` automatically (one-way). Offloaded synchronous work reads the caller's active `execution_id` directly; nested overrides inside the worker thread never leak back to the parent coroutine. |
+| **Qt `QThread` and signal callbacks** | Explicit handoff + closure/attribute capture | `PySide6.QtCore.QThread.start()` does not inherit `contextvars`. Pass `execution_id` explicitly into the worker constructor/attribute and wrap `run()` in `execution_context(eid)`. Capture `execution_id` explicitly in Qt signal closures or on the owning tab/worker attribute when handling completion/error callbacks on the UI thread. |
+| **Standard OS threads (`threading.Thread`)** | Explicit thread argument + entry bind | `threading.Thread.start()` does not inherit `contextvars`. Pass `execution_id` explicitly to the thread target and bind it with `execution_context(eid)` or `optional_execution_context(eid)` at thread entry. |
+| **Multiprocessing `spawn` & IPC pipes** | Optional additive `"execution_id"` on `MSG_V = 1` envelopes | Spawned subprocesses share no memory or `contextvars`. Carry `"execution_id"` as an optional additive field on `MSG_V = 1` `multiprocessing.Pipe` envelopes (omitted when `None` for legacy compatibility) and on forwarded `McpActivityEntry` records; bind on receipt via `optional_execution_context(eid)`. |
+
+### Downstream reuse and non-goals
+
+- **Downstream failure/timeout/cancel enrichment (`PYPOST-1669` / `TD-12`)**: HTTP- and Git-chain
+  failure, timeout, and cancellation log enrichment reuses `pypost/core/execution_context.py`
+  verbatim rather than introducing parallel correlation identifiers or helpers.
+- **Non-goal — no distributed tracing**: `execution_id` is a lightweight correlation token for
+  structured plain-text logs and local IPC envelopes. Distributed tracing — OpenTelemetry traces
+  and spans, W3C `traceparent` propagation, and external tracing exporters — is explicitly out of
+  scope.
+
 ## Domain Event Catalog
 
 Inventory date: 2026-07-14 (~330 `logger.*` calls across 47 modules). Events are grouped by
