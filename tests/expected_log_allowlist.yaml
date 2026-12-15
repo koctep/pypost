@@ -11,7 +11,9 @@
 # test_env_presenter_lock_discipline 2; measured with --log-file-level=WARNING).
 # PYPOST-1647 Step 6: +1 for the gate's contained deferred-effect error
 # (test_mcp_registry_lock_discipline test_gate_defers_logs_and_contains_effect_error).
-baseline_error_count: 250
+# PYPOST-1724 Step 3: +5 for CH-45 / CH-46 monitor characterization (1 memory hard limit,
+# 3 heartbeat timeout, 1 restart exhausted; all matched by existing rules).
+baseline_error_count: 255
 error_margin: 5
 
 rules:
