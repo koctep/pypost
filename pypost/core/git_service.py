@@ -18,6 +18,7 @@ from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pypost.core.cancellation import CancellationToken, OperationCancelledError
+from pypost.core.execution_context import ensure_execution_context, execution_id_or_dash
 from pypost.core.git_auth import GitAuthEnvironmentManager, transient_git_auth_env
 from pypost.core.library_manifest import MANIFEST_CANDIDATE_NAMES
 from pypost.models.git_library import (
@@ -121,10 +122,16 @@ class GitLibraryService:
         """Check whether git executable is available on system PATH."""
         return shutil.which(self.git_binary) is not None
 
-    def _terminate_process_tree(self, proc: subprocess.Popen[str], grace_s: float = 0.5) -> None:
+    def _terminate_process_tree(
+        self,
+        proc: subprocess.Popen[str],
+        grace_s: float = 0.5,
+        execution_id: Optional[str] = None,
+    ) -> None:
         """Terminate a spawned git process and its entire child process tree."""
         if proc.poll() is not None:
             return
+        eid = execution_id_or_dash(execution_id)
 
         if sys.platform != "win32":
             def _soft_kill() -> None:
@@ -148,22 +155,25 @@ class GitLibraryService:
                 try:
                     proc.wait(timeout=grace_s)
                     logger.debug(
-                        "git_process_tree_terminated pid=%s escalated=%s",
+                        "git_process_tree_terminated pid=%s escalated=%s execution_id=%s",
                         proc.pid,
                         False,
+                        eid,
                     )
                     return
                 except subprocess.TimeoutExpired:
                     logger.warning(
-                        "git_process_tree_kill_escalated pid=%s grace_s=%s",
+                        "git_process_tree_kill_escalated pid=%s grace_s=%s execution_id=%s",
                         proc.pid,
                         grace_s,
+                        eid,
                     )
             else:
                 logger.debug(
-                    "git_process_tree_terminated pid=%s escalated=%s",
+                    "git_process_tree_terminated pid=%s escalated=%s execution_id=%s",
                     proc.pid,
                     True,
+                    eid,
                 )
 
     def _run_git(
@@ -195,6 +205,8 @@ class GitLibraryService:
 
         t = timeout if timeout is not None else self.default_timeout
         cmd = [self.git_binary] + args
+        subcommand = args[0] if args else "unknown"
+        eid = execution_id_or_dash()
         start_new_session = sys.platform != "win32"
         creationflags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -216,12 +228,24 @@ class GitLibraryService:
                     creationflags=creationflags,
                 )
             except FileNotFoundError as exc:
-                logger.error("git_binary_not_found binary=%s error=%s", self.git_binary, exc)
+                logger.error(
+                    "git_binary_not_found binary=%s error=%s execution_id=%s",
+                    self.git_binary,
+                    exc,
+                    eid,
+                )
                 raise GitDiagnosticError(
                     code=GitDiagnosticErrorCode.GIT_NOT_INSTALLED,
                     message=f"Git executable '{self.git_binary}' not found on system PATH",
                     repo_path=cwd,
                 ) from exc
+
+            logger.debug(
+                "git_subprocess_spawned subcommand=%s pid=%s execution_id=%s",
+                subcommand,
+                proc.pid,
+                eid,
+            )
 
             proc_lock = threading.Lock()
             proc_done = False
@@ -235,11 +259,9 @@ class GitLibraryService:
                     with proc_lock:
                         if proc_done:
                             return
-                        self._terminate_process_tree(proc)
+                        self._terminate_process_tree(proc, execution_id=eid)
 
                 unregister = cancellation_token.register_callback(_on_cancel)
-
-            subcommand = args[0] if args else "unknown"
 
             def _raise_if_cancelled(cause: Optional[BaseException] = None) -> None:
                 if cancelled_flag.is_set() or (
@@ -261,7 +283,7 @@ class GitLibraryService:
             except subprocess.TimeoutExpired as exc:
                 with proc_lock:
                     if not proc_done:
-                        self._terminate_process_tree(proc)
+                        self._terminate_process_tree(proc, execution_id=eid)
                 try:
                     proc.communicate(timeout=1.0)
                 except Exception:
@@ -342,62 +364,92 @@ class GitLibraryService:
         Returns:
             tuple[bool, list[str]]: (is_dirty, list of modified/untracked file paths)
         """
-        logger.debug("git_check_dirty_started library_id=%s", library_id)
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
-        if not repo_dir.exists() or not (repo_dir / ".git").exists():
-            logger.debug("git_check_dirty_skipped_no_repo library_id=%s", library_id)
-            return False, []
-
-        ret, stdout, stderr = self._run_git(
-            ["status", "--porcelain=v1", "-uall"],
-            cwd=repo_dir,
-            timeout=5.0,
-        )
-        if ret != 0:
-            logger.warning("git_status_check_failed repo=%s stderr=%s", repo_dir, stderr)
-            return True, ["<status_check_failed>"]
-
-        dirty_files: list[str] = []
-        for line in stdout.splitlines():
-            line = line.rstrip()
-            if not line:
-                continue
-            # First 2 chars are status codes, 3rd is space, 4th onwards is filepath
-            filepath = line[3:].strip()
-            if filepath:
-                dirty_files.append(filepath)
-
-        is_dirty = len(dirty_files) > 0
-        if is_dirty:
+        with ensure_execution_context():
             logger.debug(
-                "git_dirty_tree_detected library_id=%s count=%d files=%s",
+                "git_check_dirty_started library_id=%s execution_id=%s",
                 library_id,
-                len(dirty_files),
-                dirty_files,
+                execution_id_or_dash(),
             )
-        else:
-            logger.debug("git_dirty_tree_clean library_id=%s", library_id)
-        return is_dirty, dirty_files
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+            )
+            if not repo_dir.exists() or not (repo_dir / ".git").exists():
+                logger.debug(
+                    "git_check_dirty_skipped_no_repo library_id=%s execution_id=%s",
+                    library_id,
+                    execution_id_or_dash(),
+                )
+                return False, []
+
+            ret, stdout, stderr = self._run_git(
+                ["status", "--porcelain=v1", "-uall"],
+                cwd=repo_dir,
+                timeout=5.0,
+            )
+            if ret != 0:
+                logger.warning("git_status_check_failed repo=%s stderr=%s", repo_dir, stderr)
+                return True, ["<status_check_failed>"]
+
+            dirty_files: list[str] = []
+            for line in stdout.splitlines():
+                line = line.rstrip()
+                if not line:
+                    continue
+                # First 2 chars are status codes, 3rd is space, 4th onwards is filepath
+                filepath = line[3:].strip()
+                if filepath:
+                    dirty_files.append(filepath)
+
+            is_dirty = len(dirty_files) > 0
+            if is_dirty:
+                logger.debug(
+                    "git_dirty_tree_detected library_id=%s count=%d files=%s execution_id=%s",
+                    library_id,
+                    len(dirty_files),
+                    dirty_files,
+                    execution_id_or_dash(),
+                )
+            else:
+                logger.debug(
+                    "git_dirty_tree_clean library_id=%s execution_id=%s",
+                    library_id,
+                    execution_id_or_dash(),
+                )
+            return is_dirty, dirty_files
 
     def discover_manifest(self, library_id: str) -> Optional[Path]:
         """Auto-discover library manifest file in the cloned repository root."""
-        logger.debug("git_manifest_discovery_started library_id=%s", library_id)
-        repo_dir = self.get_library_dir(library_id)
-        if not repo_dir.exists():
-            logger.debug("git_manifest_not_found library_id=%s reason=no_repo_dir", library_id)
-            return None
-
-        for name in MANIFEST_CANDIDATE_NAMES:
-            candidate = repo_dir / name
-            if candidate.is_file():
+        with ensure_execution_context():
+            logger.debug(
+                "git_manifest_discovery_started library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            repo_dir = self.get_library_dir(library_id)
+            if not repo_dir.exists():
                 logger.debug(
-                    "git_manifest_discovered library_id=%s path=%s",
+                    "git_manifest_not_found library_id=%s reason=no_repo_dir execution_id=%s",
                     library_id,
-                    candidate,
+                    execution_id_or_dash(),
                 )
-                return candidate
-        logger.debug("git_manifest_not_found library_id=%s", library_id)
-        return None
+                return None
+
+            for name in MANIFEST_CANDIDATE_NAMES:
+                candidate = repo_dir / name
+                if candidate.is_file():
+                    logger.debug(
+                        "git_manifest_discovered library_id=%s path=%s execution_id=%s",
+                        library_id,
+                        candidate,
+                        execution_id_or_dash(),
+                    )
+                    return candidate
+            logger.debug(
+                "git_manifest_not_found library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            return None
 
     def clone(
         self,
@@ -427,93 +479,106 @@ class GitLibraryService:
             GitDiagnosticError: If destination is not empty, clone fails, or auth fails.
             OperationCancelledError: If cancelled via cancellation_token.
         """
-        if cancellation_token is not None:
-            cancellation_token.throw_if_cancellation_requested()
+        with ensure_execution_context():
+            if cancellation_token is not None:
+                cancellation_token.throw_if_cancellation_requested()
 
-        dest_dir = self.get_library_dir(library_id)
-        sanitized_url = sanitize_git_url(url)
-        logger.info(
-            "git_clone_started library_id=%s url=%s branch=%s force=%s",
-            library_id,
-            sanitized_url,
-            branch,
-            force,
-        )
-
-        if dest_dir.exists() and any(dest_dir.iterdir()):
-            if not force:
-                logger.warning("git_clone_destination_not_empty path=%s", dest_dir)
-                raise GitDiagnosticError(
-                    code=GitDiagnosticErrorCode.DESTINATION_NOT_EMPTY,
-                    message=f"Destination directory '{dest_dir}' already exists and is not empty",
-                    repo_path=dest_dir,
-                )
-            logger.info("git_clone_force_clearing_destination path=%s", dest_dir)
-            shutil.rmtree(dest_dir, ignore_errors=True)
-
-        dest_dir.parent.mkdir(parents=True, exist_ok=True)
-
-        args = ["clone", url, str(dest_dir)]
-        if branch:
-            args.extend(["-b", branch])
-
-        try:
-            ret, stdout, stderr = self._run_git(
-                args,
-                cwd=None,
-                auth=auth,
-                timeout=timeout or self.default_timeout,
-                cancellation_token=cancellation_token,
-            )
-        except OperationCancelledError:
-            cleaned_up = dest_dir.exists()
-            if cleaned_up:
-                shutil.rmtree(dest_dir, ignore_errors=True)
+            dest_dir = self.get_library_dir(library_id)
+            sanitized_url = sanitize_git_url(url)
             logger.info(
-                "git_clone_cancelled library_id=%s path=%s cleaned_up=%s",
+                "git_clone_started library_id=%s url=%s branch=%s force=%s execution_id=%s",
+                library_id,
+                sanitized_url,
+                branch,
+                force,
+                execution_id_or_dash(),
+            )
+
+            if dest_dir.exists() and any(dest_dir.iterdir()):
+                if not force:
+                    logger.warning(
+                        "git_clone_destination_not_empty path=%s execution_id=%s",
+                        dest_dir,
+                        execution_id_or_dash(),
+                    )
+                    raise GitDiagnosticError(
+                        code=GitDiagnosticErrorCode.DESTINATION_NOT_EMPTY,
+                        message=(
+                            f"Destination directory '{dest_dir}' already exists and is not empty"
+                        ),
+                        repo_path=dest_dir,
+                    )
+                logger.info(
+                    "git_clone_force_clearing_destination path=%s execution_id=%s",
+                    dest_dir,
+                    execution_id_or_dash(),
+                )
+                shutil.rmtree(dest_dir, ignore_errors=True)
+
+            dest_dir.parent.mkdir(parents=True, exist_ok=True)
+
+            args = ["clone", url, str(dest_dir)]
+            if branch:
+                args.extend(["-b", branch])
+
+            try:
+                ret, stdout, stderr = self._run_git(
+                    args,
+                    cwd=None,
+                    auth=auth,
+                    timeout=timeout or self.default_timeout,
+                    cancellation_token=cancellation_token,
+                )
+            except OperationCancelledError:
+                cleaned_up = dest_dir.exists()
+                if cleaned_up:
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                logger.info(
+                    "git_clone_cancelled library_id=%s path=%s cleaned_up=%s",
+                    library_id,
+                    dest_dir,
+                    cleaned_up,
+                )
+                raise
+
+            if ret != 0:
+                # Clean up destination directory if clone failed partially
+                if dest_dir.exists() and not any(dest_dir.iterdir()):
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+
+                err_code = self._classify_git_error(
+                    stderr, stdout, default_code=GitDiagnosticErrorCode.COMMAND_FAILED
+                )
+                logger.error(
+                    "git_clone_failed url=%s code=%s stderr=%s",
+                    sanitized_url,
+                    err_code,
+                    stderr,
+                )
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=f"Git clone failed: {stderr.strip() or stdout.strip()}",
+                    repo_path=dest_dir,
+                    details={"stdout": stdout, "stderr": stderr, "url": sanitized_url},
+                )
+
+            manifest_path = self.discover_manifest(library_id)
+            logger.info(
+                "git_clone_success library_id=%s path=%s manifest=%s execution_id=%s",
                 library_id,
                 dest_dir,
-                cleaned_up,
+                manifest_path,
+                execution_id_or_dash(),
             )
-            raise
 
-        if ret != 0:
-            # Clean up destination directory if clone failed partially
-            if dest_dir.exists() and not any(dest_dir.iterdir()):
-                shutil.rmtree(dest_dir, ignore_errors=True)
-
-            err_code = self._classify_git_error(
-                stderr, stdout, default_code=GitDiagnosticErrorCode.COMMAND_FAILED
-            )
-            logger.error(
-                "git_clone_failed url=%s code=%s stderr=%s",
-                sanitized_url,
-                err_code,
-                stderr,
-            )
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git clone failed: {stderr.strip() or stdout.strip()}",
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.CLONE,
+                library_id=library_id,
                 repo_path=dest_dir,
-                details={"stdout": stdout, "stderr": stderr, "url": sanitized_url},
+                output=stdout + stderr,
+                manifest_path=manifest_path,
             )
-
-        manifest_path = self.discover_manifest(library_id)
-        logger.info(
-            "git_clone_success library_id=%s path=%s manifest=%s",
-            library_id,
-            dest_dir,
-            manifest_path,
-        )
-
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.CLONE,
-            library_id=library_id,
-            repo_path=dest_dir,
-            output=stdout + stderr,
-            manifest_path=manifest_path,
-        )
 
     def fetch(
         self,
@@ -536,38 +601,49 @@ class GitLibraryService:
         Raises:
             GitDiagnosticError: If fetch fails.
         """
-        logger.info("git_fetch_started library_id=%s remote=%s", library_id, remote)
-        repo_dir = self.get_library_dir(library_id)
-        ret, stdout, stderr = self._run_git(
-            ["fetch", remote],
-            cwd=repo_dir,
-            auth=auth,
-            timeout=timeout or self.default_timeout,
-        )
-
-        if ret != 0:
-            err_code = self._classify_git_error(stderr, stdout)
-            logger.error(
-                "git_fetch_failed library_id=%s code=%s stderr=%s",
+        with ensure_execution_context():
+            logger.info(
+                "git_fetch_started library_id=%s remote=%s execution_id=%s",
                 library_id,
-                err_code,
-                stderr,
+                remote,
+                execution_id_or_dash(),
             )
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git fetch failed: {stderr.strip() or stdout.strip()}",
-                repo_path=repo_dir,
-                details={"stdout": stdout, "stderr": stderr},
+            repo_dir = self.get_library_dir(library_id)
+            ret, stdout, stderr = self._run_git(
+                ["fetch", remote],
+                cwd=repo_dir,
+                auth=auth,
+                timeout=timeout or self.default_timeout,
             )
 
-        logger.info("git_fetch_success library_id=%s remote=%s", library_id, remote)
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.FETCH,
-            library_id=library_id,
-            repo_path=repo_dir,
-            output=stdout + stderr,
-        )
+            if ret != 0:
+                err_code = self._classify_git_error(stderr, stdout)
+                logger.error(
+                    "git_fetch_failed library_id=%s code=%s stderr=%s",
+                    library_id,
+                    err_code,
+                    stderr,
+                )
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=f"Git fetch failed: {stderr.strip() or stdout.strip()}",
+                    repo_path=repo_dir,
+                    details={"stdout": stdout, "stderr": stderr},
+                )
+
+            logger.info(
+                "git_fetch_success library_id=%s remote=%s execution_id=%s",
+                library_id,
+                remote,
+                execution_id_or_dash(),
+            )
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.FETCH,
+                library_id=library_id,
+                repo_path=repo_dir,
+                output=stdout + stderr,
+            )
 
     def pull(
         self,
@@ -595,65 +671,75 @@ class GitLibraryService:
         Raises:
             GitDiagnosticError: If working tree is dirty or pull fails.
         """
-        logger.info(
-            "git_pull_started library_id=%s remote=%s branch=%s force=%s",
-            library_id,
-            remote,
-            branch,
-            force,
-        )
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+        with ensure_execution_context():
+            logger.info(
+                "git_pull_started library_id=%s remote=%s branch=%s force=%s execution_id=%s",
+                library_id,
+                remote,
+                branch,
+                force,
+                execution_id_or_dash(),
+            )
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+            )
 
-        # Pre-pull dirty check guard
-        if not force:
-            is_dirty, dirty_files = self.check_dirty(library_id, repo_path=repo_path)
-            if is_dirty:
-                logger.warning(
-                    "git_pull_blocked_dirty_tree library_id=%s files=%s",
+            # Pre-pull dirty check guard
+            if not force:
+                is_dirty, dirty_files = self.check_dirty(library_id, repo_path=repo_path)
+                if is_dirty:
+                    logger.warning(
+                        "git_pull_blocked_dirty_tree library_id=%s files=%s execution_id=%s",
+                        library_id,
+                        dirty_files,
+                        execution_id_or_dash(),
+                    )
+                    raise GitDiagnosticError(
+                        code=GitDiagnosticErrorCode.DIRTY_WORKING_TREE,
+                        message="Cannot pull updates into a dirty working tree",
+                        repo_path=repo_dir,
+                        details={"dirty_files": dirty_files},
+                    )
+
+            args = ["pull", remote]
+            if branch:
+                args.append(branch)
+
+            ret, stdout, stderr = self._run_git(
+                args,
+                cwd=repo_dir,
+                auth=auth,
+                timeout=timeout or self.default_timeout,
+            )
+
+            if ret != 0:
+                err_code = self._classify_git_error(stderr, stdout)
+                logger.error(
+                    "git_pull_failed library_id=%s code=%s stderr=%s",
                     library_id,
-                    dirty_files,
+                    err_code,
+                    stderr,
                 )
                 raise GitDiagnosticError(
-                    code=GitDiagnosticErrorCode.DIRTY_WORKING_TREE,
-                    message="Cannot pull updates into a dirty working tree",
+                    code=err_code,
+                    message=f"Git pull failed: {stderr.strip() or stdout.strip()}",
                     repo_path=repo_dir,
-                    details={"dirty_files": dirty_files},
+                    details={"stdout": stdout, "stderr": stderr},
                 )
 
-        args = ["pull", remote]
-        if branch:
-            args.append(branch)
-
-        ret, stdout, stderr = self._run_git(
-            args,
-            cwd=repo_dir,
-            auth=auth,
-            timeout=timeout or self.default_timeout,
-        )
-
-        if ret != 0:
-            err_code = self._classify_git_error(stderr, stdout)
-            logger.error(
-                "git_pull_failed library_id=%s code=%s stderr=%s",
+            logger.info(
+                "git_pull_success library_id=%s remote=%s execution_id=%s",
                 library_id,
-                err_code,
-                stderr,
+                remote,
+                execution_id_or_dash(),
             )
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git pull failed: {stderr.strip() or stdout.strip()}",
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.PULL,
+                library_id=library_id,
                 repo_path=repo_dir,
-                details={"stdout": stdout, "stderr": stderr},
+                output=stdout + stderr,
             )
-
-        logger.info("git_pull_success library_id=%s remote=%s", library_id, remote)
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.PULL,
-            library_id=library_id,
-            repo_path=repo_dir,
-            output=stdout + stderr,
-        )
 
     def status(
         self,
@@ -670,109 +756,117 @@ class GitLibraryService:
         Returns:
             GitRepoStatus: Snapshot of repository status.
         """
-        logger.debug("git_status_started library_id=%s", library_id)
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+        with ensure_execution_context():
+            logger.debug(
+                "git_status_started library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+            )
 
-        # Get current branch
-        _, stdout_br, _ = self._run_git(
-            ["branch", "--show-current"], cwd=repo_dir, timeout=5.0
-        )
-        current_branch = stdout_br.strip() or None
+            # Get current branch
+            _, stdout_br, _ = self._run_git(
+                ["branch", "--show-current"], cwd=repo_dir, timeout=5.0
+            )
+            current_branch = stdout_br.strip() or None
 
-        # Get latest commit hash
-        _, stdout_hash, _ = self._run_git(
-            ["rev-parse", "HEAD"], cwd=repo_dir, timeout=5.0
-        )
-        commit_hash = stdout_hash.strip() or None
+            # Get latest commit hash
+            _, stdout_hash, _ = self._run_git(
+                ["rev-parse", "HEAD"], cwd=repo_dir, timeout=5.0
+            )
+            commit_hash = stdout_hash.strip() or None
 
-        # Get latest commit message
-        _, stdout_msg, _ = self._run_git(
-            ["log", "-1", "--pretty=format:%s"], cwd=repo_dir, timeout=5.0
-        )
-        commit_message = stdout_msg.strip() or None
+            # Get latest commit message
+            _, stdout_msg, _ = self._run_git(
+                ["log", "-1", "--pretty=format:%s"], cwd=repo_dir, timeout=5.0
+            )
+            commit_message = stdout_msg.strip() or None
 
-        # Get upstream tracking branch
-        ret_track, stdout_track, _ = self._run_git(
-            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
-            cwd=repo_dir,
-            timeout=5.0,
-        )
-        tracking_branch = (
-            stdout_track.strip() if ret_track == 0 and stdout_track.strip() else None
-        )
-
-        remote_configured, remote_reachable, remote_url = self._remote_health(
-            repo_dir, tracking_branch
-        )
-
-        # Calculate ahead/behind counts
-        ahead_count = 0
-        behind_count = 0
-        if tracking_branch:
-            ret_cnt, stdout_cnt, _ = self._run_git(
-                ["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+            # Get upstream tracking branch
+            ret_track, stdout_track, _ = self._run_git(
+                ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
                 cwd=repo_dir,
                 timeout=5.0,
             )
-            if ret_cnt == 0 and stdout_cnt.strip():
-                parts = stdout_cnt.strip().split()
-                if len(parts) >= 2:
-                    try:
-                        ahead_count = int(parts[0])
-                        behind_count = int(parts[1])
-                    except ValueError:
-                        pass
+            tracking_branch = (
+                stdout_track.strip() if ret_track == 0 and stdout_track.strip() else None
+            )
 
-        # Dirty & untracked status
-        _, stdout_status, _ = self._run_git(
-            ["status", "--porcelain=v1", "-uall"],
-            cwd=repo_dir,
-            timeout=5.0,
-        )
-        dirty_files: list[str] = []
-        untracked_files: list[str] = []
-        for line in stdout_status.splitlines():
-            line = line.rstrip()
-            if not line:
-                continue
-            prefix = line[:2]
-            filepath = line[3:].strip()
-            if prefix == "??":
-                untracked_files.append(filepath)
-                dirty_files.append(filepath)
-            elif filepath:
-                dirty_files.append(filepath)
+            remote_configured, remote_reachable, remote_url = self._remote_health(
+                repo_dir, tracking_branch
+            )
 
-        is_clean = len(dirty_files) == 0
+            # Calculate ahead/behind counts
+            ahead_count = 0
+            behind_count = 0
+            if tracking_branch:
+                ret_cnt, stdout_cnt, _ = self._run_git(
+                    ["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+                    cwd=repo_dir,
+                    timeout=5.0,
+                )
+                if ret_cnt == 0 and stdout_cnt.strip():
+                    parts = stdout_cnt.strip().split()
+                    if len(parts) >= 2:
+                        try:
+                            ahead_count = int(parts[0])
+                            behind_count = int(parts[1])
+                        except ValueError:
+                            pass
 
-        logger.debug(
-            "git_status_completed library_id=%s branch=%s clean=%s "
-            "ahead=%d behind=%d dirty_count=%d untracked_count=%d",
-            library_id,
-            current_branch,
-            is_clean,
-            ahead_count,
-            behind_count,
-            len(dirty_files),
-            len(untracked_files),
-        )
+            # Dirty & untracked status
+            _, stdout_status, _ = self._run_git(
+                ["status", "--porcelain=v1", "-uall"],
+                cwd=repo_dir,
+                timeout=5.0,
+            )
+            dirty_files: list[str] = []
+            untracked_files: list[str] = []
+            for line in stdout_status.splitlines():
+                line = line.rstrip()
+                if not line:
+                    continue
+                prefix = line[:2]
+                filepath = line[3:].strip()
+                if prefix == "??":
+                    untracked_files.append(filepath)
+                    dirty_files.append(filepath)
+                elif filepath:
+                    dirty_files.append(filepath)
 
-        return GitRepoStatus(
-            library_id=library_id,
-            repo_path=repo_dir,
-            current_branch=current_branch,
-            commit_hash=commit_hash,
-            commit_message=commit_message,
-            tracking_branch=tracking_branch,
-            remote_configured=remote_configured,
-            remote_reachable=remote_reachable,
-            remote_url=remote_url,
-            ahead_count=ahead_count,
-            behind_count=behind_count,
-            is_clean=is_clean,
-            dirty_files=dirty_files,
-            untracked_files=untracked_files,
-        )
+            is_clean = len(dirty_files) == 0
+
+            logger.debug(
+                "git_status_completed library_id=%s branch=%s clean=%s "
+                "ahead=%d behind=%d dirty_count=%d untracked_count=%d execution_id=%s",
+                library_id,
+                current_branch,
+                is_clean,
+                ahead_count,
+                behind_count,
+                len(dirty_files),
+                len(untracked_files),
+                execution_id_or_dash(),
+            )
+
+            return GitRepoStatus(
+                library_id=library_id,
+                repo_path=repo_dir,
+                current_branch=current_branch,
+                commit_hash=commit_hash,
+                commit_message=commit_message,
+                tracking_branch=tracking_branch,
+                remote_configured=remote_configured,
+                remote_reachable=remote_reachable,
+                remote_url=remote_url,
+                ahead_count=ahead_count,
+                behind_count=behind_count,
+                is_clean=is_clean,
+                dirty_files=dirty_files,
+                untracked_files=untracked_files,
+            )
 
     def _remote_health(
         self, repo_dir: Path, tracking_branch: Optional[str]
@@ -804,54 +898,64 @@ class GitLibraryService:
         Returns:
             list[GitBranchInfo]: List of branch metadata objects.
         """
-        logger.debug("git_list_branches_started library_id=%s", library_id)
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
-        ret, stdout, stderr = self._run_git(
-            ["branch", "--all", "--format=%(refname)|%(refname:short)|%(HEAD)|%(objectname)"],
-            cwd=repo_dir,
-            timeout=timeout or 5.0,
-        )
-        if ret != 0:
-            logger.warning("git_list_branches_failed library_id=%s stderr=%s", library_id, stderr)
-            return []
-
-        branches: list[GitBranchInfo] = []
-        for line in stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split("|")
-            if len(parts) >= 4:
-                refname, short_name, head_marker, obj_name = (
-                    parts[0],
-                    parts[1],
-                    parts[2],
-                    parts[3],
+        with ensure_execution_context():
+            logger.debug(
+                "git_list_branches_started library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
+            )
+            ret, stdout, stderr = self._run_git(
+                ["branch", "--all", "--format=%(refname)|%(refname:short)|%(HEAD)|%(objectname)"],
+                cwd=repo_dir,
+                timeout=timeout or 5.0,
+            )
+            if ret != 0:
+                logger.warning(
+                    "git_list_branches_failed library_id=%s stderr=%s", library_id, stderr
                 )
-                is_current = head_marker.strip() == "*"
-                is_remote = refname.startswith("refs/remotes/")
-                remote_name: Optional[str] = None
-                if is_remote:
-                    sub = refname[len("refs/remotes/"):]
-                    remote_name = sub.split("/")[0] if "/" in sub else None
+                return []
 
-                branches.append(
-                    GitBranchInfo(
-                        name=refname,
-                        short_name=short_name,
-                        is_remote=is_remote,
-                        is_current=is_current,
-                        commit_hash=obj_name,
-                        remote_name=remote_name,
+            branches: list[GitBranchInfo] = []
+            for line in stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split("|")
+                if len(parts) >= 4:
+                    refname, short_name, head_marker, obj_name = (
+                        parts[0],
+                        parts[1],
+                        parts[2],
+                        parts[3],
                     )
-                )
+                    is_current = head_marker.strip() == "*"
+                    is_remote = refname.startswith("refs/remotes/")
+                    remote_name: Optional[str] = None
+                    if is_remote:
+                        sub = refname[len("refs/remotes/"):]
+                        remote_name = sub.split("/")[0] if "/" in sub else None
 
-        logger.debug(
-            "git_list_branches_completed library_id=%s count=%d",
-            library_id,
-            len(branches),
-        )
-        return branches
+                    branches.append(
+                        GitBranchInfo(
+                            name=refname,
+                            short_name=short_name,
+                            is_remote=is_remote,
+                            is_current=is_current,
+                            commit_hash=obj_name,
+                            remote_name=remote_name,
+                        )
+                    )
+
+            logger.debug(
+                "git_list_branches_completed library_id=%s count=%d execution_id=%s",
+                library_id,
+                len(branches),
+                execution_id_or_dash(),
+            )
+            return branches
 
     def checkout(
         self,
@@ -879,69 +983,79 @@ class GitLibraryService:
         Raises:
             GitDiagnosticError: If working tree is dirty or checkout fails.
         """
-        logger.info(
-            "git_checkout_started library_id=%s branch=%s create=%s force=%s",
-            library_id,
-            branch,
-            create,
-            force,
-        )
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
-
-        # Pre-checkout dirty check guard
-        if not force:
-            is_dirty, dirty_files = self.check_dirty(library_id, repo_path=repo_path)
-            if is_dirty:
-                logger.warning(
-                    "git_checkout_blocked_dirty_tree library_id=%s files=%s",
-                    library_id,
-                    dirty_files,
-                )
-                raise GitDiagnosticError(
-                    code=GitDiagnosticErrorCode.DIRTY_WORKING_TREE,
-                    message="Cannot checkout branch in a dirty working tree",
-                    repo_path=repo_dir,
-                    details={"dirty_files": dirty_files},
-                )
-
-        args = ["checkout"]
-        if create:
-            args.extend(["-b", branch])
-        else:
-            args.append(branch)
-
-        ret, stdout, stderr = self._run_git(
-            args,
-            cwd=repo_dir,
-            auth=auth,
-            timeout=timeout or 10.0,
-        )
-
-        if ret != 0:
-            err_code = self._classify_git_error(stderr, stdout)
-            logger.error(
-                "git_checkout_failed library_id=%s branch=%s code=%s stderr=%s",
+        with ensure_execution_context():
+            logger.info(
+                "git_checkout_started library_id=%s branch=%s create=%s force=%s execution_id=%s",
                 library_id,
                 branch,
-                err_code,
-                stderr,
+                create,
+                force,
+                execution_id_or_dash(),
             )
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git checkout failed: {stderr.strip() or stdout.strip()}",
-                repo_path=repo_dir,
-                details={"stdout": stdout, "stderr": stderr},
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
             )
 
-        logger.info("git_checkout_success library_id=%s branch=%s", library_id, branch)
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.CHECKOUT,
-            library_id=library_id,
-            repo_path=repo_dir,
-            current_branch=branch,
-            output=stdout + stderr,
-        )
+            # Pre-checkout dirty check guard
+            if not force:
+                is_dirty, dirty_files = self.check_dirty(library_id, repo_path=repo_path)
+                if is_dirty:
+                    logger.warning(
+                        "git_checkout_blocked_dirty_tree library_id=%s files=%s execution_id=%s",
+                        library_id,
+                        dirty_files,
+                        execution_id_or_dash(),
+                    )
+                    raise GitDiagnosticError(
+                        code=GitDiagnosticErrorCode.DIRTY_WORKING_TREE,
+                        message="Cannot checkout branch in a dirty working tree",
+                        repo_path=repo_dir,
+                        details={"dirty_files": dirty_files},
+                    )
+
+            args = ["checkout"]
+            if create:
+                args.extend(["-b", branch])
+            else:
+                args.append(branch)
+
+            ret, stdout, stderr = self._run_git(
+                args,
+                cwd=repo_dir,
+                auth=auth,
+                timeout=timeout or 10.0,
+            )
+
+            if ret != 0:
+                err_code = self._classify_git_error(stderr, stdout)
+                logger.error(
+                    "git_checkout_failed library_id=%s branch=%s code=%s stderr=%s",
+                    library_id,
+                    branch,
+                    err_code,
+                    stderr,
+                )
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=f"Git checkout failed: {stderr.strip() or stdout.strip()}",
+                    repo_path=repo_dir,
+                    details={"stdout": stdout, "stderr": stderr},
+                )
+
+            logger.info(
+                "git_checkout_success library_id=%s branch=%s execution_id=%s",
+                library_id,
+                branch,
+                execution_id_or_dash(),
+            )
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.CHECKOUT,
+                library_id=library_id,
+                repo_path=repo_dir,
+                current_branch=branch,
+                output=stdout + stderr,
+            )
 
     def commit(
         self,
@@ -964,65 +1078,81 @@ class GitLibraryService:
         Returns:
             GitOperationResult: Result of the commit operation.
         """
-        logger.info("git_commit_started library_id=%s", library_id)
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
-
-        if not message or not message.strip():
-            raise GitDiagnosticError(
-                code=GitDiagnosticErrorCode.COMMAND_FAILED,
-                message="Commit message cannot be empty",
-                repo_path=repo_dir,
+        with ensure_execution_context():
+            logger.info(
+                "git_commit_started library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
             )
 
-        if files:
-            add_args = ["add", "--"] + list(files)
-        else:
-            add_args = ["add", "-A"]
+            if not message or not message.strip():
+                raise GitDiagnosticError(
+                    code=GitDiagnosticErrorCode.COMMAND_FAILED,
+                    message="Commit message cannot be empty",
+                    repo_path=repo_dir,
+                )
 
-        ret_add, stdout_add, stderr_add = self._run_git(
-            add_args, cwd=repo_dir, auth=auth, timeout=timeout or 10.0
-        )
-        if ret_add != 0:
-            err_code = self._classify_git_error(stderr_add, stdout_add)
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git add failed: {stderr_add.strip() or stdout_add.strip()}",
-                repo_path=repo_dir,
-                details={"stdout": stdout_add, "stderr": stderr_add},
+            if files:
+                add_args = ["add", "--"] + list(files)
+            else:
+                add_args = ["add", "-A"]
+
+            ret_add, stdout_add, stderr_add = self._run_git(
+                add_args, cwd=repo_dir, auth=auth, timeout=timeout or 10.0
             )
+            if ret_add != 0:
+                err_code = self._classify_git_error(stderr_add, stdout_add)
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=f"Git add failed: {stderr_add.strip() or stdout_add.strip()}",
+                    repo_path=repo_dir,
+                    details={"stdout": stdout_add, "stderr": stderr_add},
+                )
 
-        ret_commit, stdout_commit, stderr_commit = self._run_git(
-            ["commit", "-m", message.strip()],
-            cwd=repo_dir,
-            auth=auth,
-            timeout=timeout or 10.0,
-        )
-        if ret_commit != 0:
-            err_code = self._classify_git_error(stderr_commit, stdout_commit)
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git commit failed: {stderr_commit.strip() or stdout_commit.strip()}",
-                repo_path=repo_dir,
-                details={"stdout": stdout_commit, "stderr": stderr_commit},
+            ret_commit, stdout_commit, stderr_commit = self._run_git(
+                ["commit", "-m", message.strip()],
+                cwd=repo_dir,
+                auth=auth,
+                timeout=timeout or 10.0,
             )
+            if ret_commit != 0:
+                err_code = self._classify_git_error(stderr_commit, stdout_commit)
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=(
+                        f"Git commit failed: {stderr_commit.strip() or stdout_commit.strip()}"
+                    ),
+                    repo_path=repo_dir,
+                    details={"stdout": stdout_commit, "stderr": stderr_commit},
+                )
 
-        _, stdout_hash, _ = self._run_git(["rev-parse", "HEAD"], cwd=repo_dir, timeout=5.0)
-        commit_hash = stdout_hash.strip() or None
+            _, stdout_hash, _ = self._run_git(["rev-parse", "HEAD"], cwd=repo_dir, timeout=5.0)
+            commit_hash = stdout_hash.strip() or None
 
-        _, stdout_br, _ = self._run_git(["branch", "--show-current"], cwd=repo_dir, timeout=5.0)
-        current_branch = stdout_br.strip() or None
+            _, stdout_br, _ = self._run_git(
+                ["branch", "--show-current"], cwd=repo_dir, timeout=5.0
+            )
+            current_branch = stdout_br.strip() or None
 
-        logger.info("git_commit_success library_id=%s hash=%s", library_id, commit_hash)
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.COMMIT,
-            library_id=library_id,
-            repo_path=repo_dir,
-            commit_hash=commit_hash,
-            current_branch=current_branch,
-            message=message.strip(),
-            output=stdout_commit + stderr_commit,
-        )
+            logger.info(
+                "git_commit_success library_id=%s hash=%s execution_id=%s",
+                library_id,
+                commit_hash,
+                execution_id_or_dash(),
+            )
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.COMMIT,
+                library_id=library_id,
+                repo_path=repo_dir,
+                commit_hash=commit_hash,
+                current_branch=current_branch,
+                message=message.strip(),
+                output=stdout_commit + stderr_commit,
+            )
 
     def push(
         self,
@@ -1047,50 +1177,61 @@ class GitLibraryService:
         Returns:
             GitOperationResult: Result of the push operation.
         """
-        logger.info(
-            "git_push_started library_id=%s remote=%s branch=%s",
-            library_id,
-            remote,
-            branch,
-        )
-        repo_dir = Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
-
-        if not branch:
-            _, stdout_br, _ = self._run_git(["branch", "--show-current"], cwd=repo_dir, timeout=5.0)
-            branch = stdout_br.strip() or None
-
-        push_args = ["push"]
-        if set_upstream and branch:
-            push_args.extend(["-u", remote, branch])
-        elif branch:
-            push_args.extend([remote, branch])
-        else:
-            push_args.append(remote)
-
-        ret, stdout, stderr = self._run_git(
-            push_args,
-            cwd=repo_dir,
-            auth=auth,
-            timeout=timeout or self.default_timeout,
-        )
-        if ret != 0:
-            err_code = self._classify_git_error(stderr, stdout)
-            raise GitDiagnosticError(
-                code=err_code,
-                message=f"Git push failed: {stderr.strip() or stdout.strip()}",
-                repo_path=repo_dir,
-                details={"stdout": stdout, "stderr": stderr},
+        with ensure_execution_context():
+            logger.info(
+                "git_push_started library_id=%s remote=%s branch=%s execution_id=%s",
+                library_id,
+                remote,
+                branch,
+                execution_id_or_dash(),
+            )
+            repo_dir = (
+                Path(repo_path) if repo_path is not None else self.get_library_dir(library_id)
             )
 
-        logger.info("git_push_success library_id=%s branch=%s", library_id, branch)
-        return GitOperationResult(
-            success=True,
-            operation=GitOperationType.PUSH,
-            library_id=library_id,
-            repo_path=repo_dir,
-            current_branch=branch,
-            output=stdout + stderr,
-        )
+            if not branch:
+                _, stdout_br, _ = self._run_git(
+                    ["branch", "--show-current"], cwd=repo_dir, timeout=5.0
+                )
+                branch = stdout_br.strip() or None
+
+            push_args = ["push"]
+            if set_upstream and branch:
+                push_args.extend(["-u", remote, branch])
+            elif branch:
+                push_args.extend([remote, branch])
+            else:
+                push_args.append(remote)
+
+            ret, stdout, stderr = self._run_git(
+                push_args,
+                cwd=repo_dir,
+                auth=auth,
+                timeout=timeout or self.default_timeout,
+            )
+            if ret != 0:
+                err_code = self._classify_git_error(stderr, stdout)
+                raise GitDiagnosticError(
+                    code=err_code,
+                    message=f"Git push failed: {stderr.strip() or stdout.strip()}",
+                    repo_path=repo_dir,
+                    details={"stdout": stdout, "stderr": stderr},
+                )
+
+            logger.info(
+                "git_push_success library_id=%s branch=%s execution_id=%s",
+                library_id,
+                branch,
+                execution_id_or_dash(),
+            )
+            return GitOperationResult(
+                success=True,
+                operation=GitOperationType.PUSH,
+                library_id=library_id,
+                repo_path=repo_dir,
+                current_branch=branch,
+                output=stdout + stderr,
+            )
 
     def delete_library(self, library_id: str) -> bool:
         """Delete a local collection library directory from disk.
@@ -1101,26 +1242,38 @@ class GitLibraryService:
         Returns:
             bool: True if directory existed and was deleted, False otherwise.
         """
-        repo_dir = self.get_library_dir(library_id)
-        if repo_dir.exists():
-            shutil.rmtree(repo_dir, ignore_errors=True)
-            logger.info("git_library_deleted library_id=%s path=%s", library_id, repo_dir)
-            return True
-        logger.debug(
-            "git_library_delete_skipped_not_found library_id=%s path=%s",
-            library_id,
-            repo_dir,
-        )
-        return False
+        with ensure_execution_context():
+            repo_dir = self.get_library_dir(library_id)
+            if repo_dir.exists():
+                shutil.rmtree(repo_dir, ignore_errors=True)
+                logger.info(
+                    "git_library_deleted library_id=%s path=%s execution_id=%s",
+                    library_id,
+                    repo_dir,
+                    execution_id_or_dash(),
+                )
+                return True
+            logger.debug(
+                "git_library_delete_skipped_not_found library_id=%s path=%s execution_id=%s",
+                library_id,
+                repo_dir,
+                execution_id_or_dash(),
+            )
+            return False
 
     def delete_library_at(self, repo_path: Path | str, library_id: str) -> bool:
         """Delete an explicitly resolved managed path after its caller checked containment."""
-        path = Path(repo_path)
-        if not path.exists():
-            return False
-        shutil.rmtree(path)
-        logger.info("git_library_deleted library_id=%s", library_id)
-        return True
+        with ensure_execution_context():
+            path = Path(repo_path)
+            if not path.exists():
+                return False
+            shutil.rmtree(path)
+            logger.info(
+                "git_library_deleted library_id=%s execution_id=%s",
+                library_id,
+                execution_id_or_dash(),
+            )
+            return True
 
     def commit_at(
         self,
@@ -1132,14 +1285,15 @@ class GitLibraryService:
         timeout: Optional[float] = None,
     ) -> GitOperationResult:
         """Commit in an explicitly resolved local repository."""
-        return self.commit(
-            library_id,
-            message=message,
-            files=files,
-            auth=auth,
-            timeout=timeout,
-            repo_path=repo_path,
-        )
+        with ensure_execution_context():
+            return self.commit(
+                library_id,
+                message=message,
+                files=files,
+                auth=auth,
+                timeout=timeout,
+                repo_path=repo_path,
+            )
 
     def push_at(
         self,
@@ -1152,25 +1306,28 @@ class GitLibraryService:
         timeout: Optional[float] = None,
     ) -> GitOperationResult:
         """Push from an explicitly resolved local repository."""
-        return self.push(
-            library_id,
-            remote=remote,
-            branch=branch,
-            auth=auth,
-            set_upstream=set_upstream,
-            timeout=timeout,
-            repo_path=repo_path,
-        )
+        with ensure_execution_context():
+            return self.push(
+                library_id,
+                remote=remote,
+                branch=branch,
+                auth=auth,
+                set_upstream=set_upstream,
+                timeout=timeout,
+                repo_path=repo_path,
+            )
 
     def check_dirty_at(
         self, repo_path: Path | str, library_id: str
     ) -> tuple[bool, list[str]]:
         """Check a registered repository without interpreting its path as an ID."""
-        return self.check_dirty(library_id, repo_path=repo_path)
+        with ensure_execution_context():
+            return self.check_dirty(library_id, repo_path=repo_path)
 
     def status_at(self, repo_path: Path | str, library_id: str) -> GitRepoStatus:
         """Read status from an explicitly resolved repository path."""
-        return self.status(library_id, repo_path=repo_path)
+        with ensure_execution_context():
+            return self.status(library_id, repo_path=repo_path)
 
     def pull_at(
         self,
@@ -1183,15 +1340,16 @@ class GitLibraryService:
         timeout: Optional[float] = None,
     ) -> GitOperationResult:
         """Pull from an explicitly resolved repository path."""
-        return self.pull(
-            library_id,
-            remote=remote,
-            branch=branch,
-            auth=auth,
-            force=force,
-            timeout=timeout,
-            repo_path=repo_path,
-        )
+        with ensure_execution_context():
+            return self.pull(
+                library_id,
+                remote=remote,
+                branch=branch,
+                auth=auth,
+                force=force,
+                timeout=timeout,
+                repo_path=repo_path,
+            )
 
     def checkout_at(
         self,
@@ -1204,15 +1362,16 @@ class GitLibraryService:
         timeout: Optional[float] = None,
     ) -> GitOperationResult:
         """Checkout a branch in an explicitly resolved repository path."""
-        return self.checkout(
-            library_id,
-            branch=branch,
-            create=create,
-            auth=auth,
-            force=force,
-            timeout=timeout,
-            repo_path=repo_path,
-        )
+        with ensure_execution_context():
+            return self.checkout(
+                library_id,
+                branch=branch,
+                create=create,
+                auth=auth,
+                force=force,
+                timeout=timeout,
+                repo_path=repo_path,
+            )
 
     def list_branches_at(
         self,
@@ -1221,4 +1380,5 @@ class GitLibraryService:
         timeout: Optional[float] = None,
     ) -> list[GitBranchInfo]:
         """List branches from an explicitly resolved repository path."""
-        return self.list_branches(library_id, timeout=timeout, repo_path=repo_path)
+        with ensure_execution_context():
+            return self.list_branches(library_id, timeout=timeout, repo_path=repo_path)
