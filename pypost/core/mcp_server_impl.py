@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.routing import Mount
 
 from pypost.core.environment_variable_resolver import resolve_environment_variables
+from pypost.core.execution_context import execution_context, execution_id_or_dash
 from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_response_sanitizer import McpResponseSanitizer
 from pypost.core.mcp_secrets_policy import McpSecretsPolicy
@@ -28,6 +29,7 @@ from pypost.core.mcp_tool_contract import (
 )
 from pypost.core.mcp_legacy_sse import build_legacy_sse_app
 from pypost.core.mcp_observability import (
+    log_mcp_tool_call_started,
     record_mcp_call_outcome,
     record_mcp_validation_failure,
     validate_mcp_call_arguments,
@@ -148,8 +150,10 @@ class MCPServerImpl:
         return tools
 
     async def call_tool(self, name: str, arguments: dict) -> List[Any]:
-        async with self._call_tool_semaphore:
-            return await self._call_tool_inner(name, arguments)
+        with execution_context():
+            log_mcp_tool_call_started(name, self.tools_map.get(name), len(arguments or {}))
+            async with self._call_tool_semaphore:
+                return await self._call_tool_inner(name, arguments)
 
     async def _call_tool_inner(self, name: str, arguments: dict) -> List[Any]:
         if name not in self.tools_map:
@@ -194,9 +198,7 @@ class MCPServerImpl:
             overridable_keys = self._overridable_keys_supplier()
             # Reject-before-execute: validate any attempted environment
             # variable override before the request ever runs.
-            validate_environment_overrides(
-                arguments, env_vars, overridable_keys, hidden_keys
-            )
+            validate_environment_overrides(arguments, env_vars, overridable_keys, hidden_keys)
             result = await run_in_threadpool(
                 self._execute_request_sync,
                 item,
@@ -205,11 +207,7 @@ class MCPServerImpl:
                 hidden_keys,
                 overridable_keys,
             )
-            hidden_fields = (
-                item.hidden_response_fields
-                if isinstance(item, RequestData)
-                else None
-            )
+            hidden_fields = item.hidden_response_fields if isinstance(item, RequestData) else None
             output_text = format_structured_tool_result(
                 result,
                 env_vars=env_vars,
@@ -220,10 +218,9 @@ class MCPServerImpl:
                 self._metrics.track_hidden_value_mask_applied("mcp")
                 tool_method = item.method if isinstance(item, RequestData) else "UNKNOWN"
                 logger.debug(
-                    "mcp_response_masking_applied method=%s tool=%s selector_count=%d",
-                    tool_method,
-                    name,
-                    len(hidden_fields),
+                    "mcp_response_masking_applied method=%s tool=%s selector_count=%d "
+                    "execution_id=%s",
+                    tool_method, name, len(hidden_fields), execution_id_or_dash(),
                 )
             has_error = _tool_result_has_error(result)
             outcome = "error" if has_error else "success"
@@ -284,10 +281,8 @@ class MCPServerImpl:
                     self._metrics.track_mcp_param_default_applied(request_data.method)
                     logger.info(
                         "mcp_param_default_applied method=%s param=%s "
-                        "default_applied=true default_type=%s",
-                        request_data.method,
-                        param_name,
-                        param_spec.type,
+                        "default_applied=true default_type=%s execution_id=%s",
+                        request_data.method, param_name, param_spec.type, execution_id_or_dash(),
                     )
         if request_data is not None:
             validate_mcp_execution_arguments(request_data, merged_args)
@@ -296,11 +291,12 @@ class MCPServerImpl:
         )
         logger.debug(
             "mcp_execution_variables_merged env_var_count=%d "
-            "hidden_key_count=%d mcp_arg_count=%d defaults_applied_count=%d",
+            "hidden_key_count=%d mcp_arg_count=%d defaults_applied_count=%d execution_id=%s",
             counts["env_var_count"],
             counts["hidden_key_count"],
             counts["mcp_arg_count"],
             defaults_applied,
+            execution_id_or_dash(),
         )
         overridden_env_vars = McpSecretsPolicy.apply_permitted_overrides(
             env_vars, mcp_args or {}, overridable_keys, hidden_keys
@@ -315,11 +311,11 @@ class MCPServerImpl:
 
     def _create_request_service(self) -> ExecuteRequestProtocol:
         """Return an isolated RequestService for one MCP tool invocation (PYPOST-138)."""
-        logger.debug("MCPServerImpl: creating RequestService for MCP call")
-        return RequestService(
-            metrics=self._metrics,
-            template_service=self._template_service,
+        logger.debug(
+            "MCPServerImpl: creating RequestService for MCP call execution_id=%s",
+            execution_id_or_dash(),
         )
+        return RequestService(metrics=self._metrics, template_service=self._template_service)
 
     def _execute_request_sync(
         self,

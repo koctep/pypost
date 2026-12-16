@@ -1,4 +1,4 @@
-"""Observability helpers for inbound MCP validation failures (PYPOST-1100)."""
+"""Observability helpers for inbound MCP tool calls."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from pypost.core.execution_context import execution_id_or_dash, get_execution_id
 from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_tool_contract import (
     McpArgumentValidationError,
@@ -14,9 +15,28 @@ from pypost.core.mcp_tool_contract import (
     validate_mcp_required_arguments,
 )
 from pypost.core.metrics_protocol import MetricsTrackerProtocol
-from pypost.models.models import McpToolParam
+from pypost.models.models import McpToolParam, RequestData
+from pypost.models.websocket import WebSocketConnection
 
 logger = logging.getLogger(__name__)
+
+
+def log_mcp_tool_call_started(
+    tool_name: str,
+    item: RequestData | WebSocketConnection | None,
+    mcp_arg_count: int,
+) -> None:
+    """Log registered tool metadata without exposing caller-supplied values."""
+    if item is None:
+        tool_name, transport, method = "-", "-", "-"
+    elif isinstance(item, WebSocketConnection):
+        transport, method = "websocket", "WEBSOCKET"
+    else:
+        transport, method = "http", item.method
+    logger.debug(
+        "mcp_tool_call_started tool=%s transport=%s method=%s mcp_arg_count=%d execution_id=%s",
+        tool_name, transport, method, mcp_arg_count, execution_id_or_dash(),
+    )
 
 
 def record_mcp_call_outcome(
@@ -42,6 +62,7 @@ def record_mcp_call_outcome(
                 http_status=http_status,
                 detail=detail,
                 duration_ms=duration_ms,
+                execution_id=get_execution_id(),
             )
         )
 
@@ -92,12 +113,13 @@ def record_mcp_validation_failure(
     """Record one safe validation failure across the MCP observability surfaces."""
     logger.warning(
         "mcp_argument_validation_failed stage=%s transport=%s tool=%s param=%s "
-        "expected_type=%s",
+        "expected_type=%s execution_id=%s",
         stage,
         transport,
         tool_name,
         error.parameter_name,
         error.expected_type,
+        execution_id_or_dash(),
     )
     metrics.track_mcp_argument_validation_failure(
         stage, transport, error.expected_type
