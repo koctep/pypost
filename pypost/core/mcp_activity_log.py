@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from pypost.core.execution_context import execution_id_or_dash, get_execution_id
 from pypost.core.sensitive_text_sanitizer import sanitize_text
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,7 @@ class McpActivityEntry:
     http_status: int | None = None
     detail: str | None = None
     duration_ms: float | None = None
+    execution_id: str | None = None
 
     @property
     def details(self) -> str | None:
@@ -55,6 +57,7 @@ class McpActivityEntry:
             "http_status": self.http_status,
             "detail": self._sanitize_detail(self.detail),
             "duration_ms": self.duration_ms,
+            "execution_id": self.execution_id,
         }
 
     @classmethod
@@ -96,6 +99,8 @@ class McpActivityEntry:
         raw_detail = data.get("detail")
         detail = cls._sanitize_detail(str(raw_detail) if raw_detail is not None else None)
         raw_tool_name = data.get("tool_name")
+        raw_execution_id = data.get("execution_id")
+        execution_id = raw_execution_id.strip() if isinstance(raw_execution_id, str) else None
         return cls(
             id=str(data.get("id") or uuid.uuid4()),
             timestamp=timestamp,
@@ -107,6 +112,7 @@ class McpActivityEntry:
             http_status=http_status,
             detail=detail,
             duration_ms=duration_ms,
+            execution_id=execution_id or None,
         )
 
     @staticmethod
@@ -128,7 +134,9 @@ class McpActivityEntry:
         http_status: int | None = None,
         detail: str | None = None,
         duration_ms: float | None = None,
+        execution_id: str | None = None,
     ) -> McpActivityEntry:
+        explicit_id = execution_id.strip() if isinstance(execution_id, str) else None
         return McpActivityEntry(
             id=str(uuid.uuid4()),
             timestamp=datetime.now(timezone.utc),
@@ -139,6 +147,7 @@ class McpActivityEntry:
             http_status=http_status,
             detail=McpActivityEntry._sanitize_detail(detail),
             duration_ms=duration_ms,
+            execution_id=explicit_id or get_execution_id(),
         )
 
 
@@ -163,7 +172,7 @@ class McpActivityLog:
                 del self._entries[:overflow]
         logger.info(
             "mcp_activity_recorded operation=%s outcome=%s tool_name=%s tool_count=%s "
-            "mcp_arg_count=%s http_status=%s duration_ms=%s",
+            "mcp_arg_count=%s http_status=%s duration_ms=%s execution_id=%s",
             entry.operation,
             entry.outcome,
             entry.tool_name,
@@ -171,6 +180,7 @@ class McpActivityLog:
             entry.mcp_arg_count,
             entry.http_status,
             entry.duration_ms,
+            execution_id_or_dash(entry.execution_id),
         )
         if self._on_append is not None:
             self._on_append(entry)

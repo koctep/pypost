@@ -49,7 +49,7 @@ Rules:
 Example (INFO):
 
 ```text
-2026-07-14 12:00:00 pypost.core.mcp_activity_log INFO mcp_activity_recorded operation=call_tool outcome=success tool_name=foo tool_count=1 mcp_arg_count=2 http_status=200 duration_ms=45
+2026-07-14 12:00:00 pypost.core.mcp_activity_log INFO mcp_activity_recorded operation=call_tool outcome=success tool_name=foo tool_count=None mcp_arg_count=2 http_status=200 duration_ms=45 execution_id=a1b2c3d4e5f60718
 ```
 
 ### Exceptions
@@ -66,12 +66,9 @@ PyPost correlates related log lines across UI, worker-thread, service, async, an
 using a single canonical `key=value` field: `execution_id` (`EXECUTION_ID_FIELD = "execution_id"`
 in `pypost/core/execution_context.py`).
 
-This section defines the shared execution-identifier helper and cross-boundary propagation contract
-introduced in `PYPOST-1742`, along with the GUI HTTP send-chain runtime instrumentation landed in
-`PYPOST-1743`, the process-mode MCP worker IPC/supervisor chain landed in `PYPOST-1744`, and the Git
-library and subprocess spawn chain landed in `PYPOST-1745`. Runtime instrumentation and
-`## Domain Event Catalog` row updates for the remaining MCP tool-call chain land separately in
-`PYPOST-1746`.
+All four operation starts use the shared helper from `PYPOST-1742`. GUI HTTP sends
+(`PYPOST-1743`), MCP worker starts (`PYPOST-1744`), Git operations (`PYPOST-1745`) and inbound
+MCP tool calls (`PYPOST-1746`) each have their own correlation scope.
 
 ### Canonical field and token format
 
@@ -147,7 +144,7 @@ below defines the contract and tracks per-chain runtime instrumentation:
 | **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` → `TabsPresenterWorkerHandlers` | `PYPOST-1743` (implemented) |
 | **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` (implemented) |
 | **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` (implemented) |
-| **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` |
+| **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` (implemented) |
 
 ### GUI HTTP send chain (PYPOST-1743)
 
@@ -282,10 +279,8 @@ Process-mode MCP workers run in headless `spawn` subprocesses that share neither
    - **4 pinned worker log sites left unchanged**: `mcp_worker_fatal` (`worker_main`), pre-trust
      `mcp_worker_ipc_version_rejected` (`_reject_version`), and both
      `mcp_worker_debug_opcode_rejected` sites (`_handle_debug_abort`, `_handle_debug_hang`).
-   - **Downstream `PYPOST-1746` boundary**: per-tool-call `execution_id` minting in
-     `MCPServerImpl` and `mcp_activity_recorded` enrichment belong to `PYPOST-1746` and reuse the
-     `ACTIVITY_RECORDED` envelope forwarding and supervisor `optional_execution_context` binding
-     landed here.
+   - The [MCP tool-call chain](#mcp-tool-call-chain-pypost-1746) uses `ACTIVITY_RECORDED`
+     to carry each call's ID back to the supervisor.
 
 ### Git library operations and subprocess spawns (PYPOST-1745)
 
@@ -362,6 +357,44 @@ process-tree termination without changing `LibraryManagerProtocol` or importing 
        `execution_id_or_dash()` without adding new context plumbing.
    - `execution_id` is never attached as a Prometheus metric label (high cardinality); Git failure
      counters belong to `PYPOST-1662` (`TD-5`).
+
+### MCP tool-call chain (PYPOST-1746)
+
+To follow one HTTP tool call, take the `execution_id` from `mcp_tool_call_started` and search
+for it on `http_attempt`, `request_complete` and `mcp_activity_recorded`. For a validation
+failure, look for `mcp_argument_validation_failed` and the activity with
+`outcome=validation_error`. An unknown tool or a cancellation in the queue can leave only
+the start event. Unknown tools use `-` for the name, transport and method.
+
+1. **Bind before queueing.** `MCPServerImpl.call_tool` enters `with execution_context():`
+   before acquiring the semaphore. Each invocation gets a fresh 16-hex ID, even inside a
+   worker with its own generation ID. The context manager restores the previous binding in
+   `finally` on success, error or cancellation. Concurrent calls stay isolated.
+2. **Cross the thread pool.** Starlette's `run_in_threadpool` uses AnyIO to copy the calling
+   task's context into the synchronous worker. `RequestService`, `HTTPClient` and
+   `execute_websocket_probe` can read it without protocol changes. Changes in the thread do
+   not propagate back. HTTP failure, timeout and cancellation logs remain under
+   `PYPOST-1669` (`TD-12`).
+3. **Record activity.** `McpActivityEntry.execution_id: str | None = None` is optional.
+   `new_call_tool()` uses a non-blank explicit ID or inherits the active ID. `to_dict()`
+   includes the field. `from_dict()` strips strings and treats missing, blank or non-string
+   values as `None` for compatibility with older senders. `mcp_activity_recorded` uses the
+   entry ID first, then the active ID, then `-`.
+4. **Return to the parent.** In process mode the worker sends the serialized entry and the
+   active call ID on the `MSG_V = 1` `ACTIVITY_RECORDED` envelope. The supervisor binds the
+   envelope ID during the callback, falling back to the worker generation ID for legacy
+   messages. Use the entry ID to distinguish calls handled by the same worker.
+
+The [six dispatch events](#mcp-tool-call-dispatch-and-observability-pypost-1746) and
+`mcp_activity_recorded` share this field. The initialization message
+`MCPServerImpl: using injected TemplateService` and `mcp_activity_cleared` are outside the call.
+Log registered names, counts and types only. Never log argument values, defaults, environment
+values or credentials. Keep IDs out of metric labels.
+
+If child DEBUG or INFO events are missing, check the worker's logging threshold. By default
+`worker_main` configures WARNING. The parent can still record forwarded activity. The spawn
+test in `tests/test_mcp_tool_call_execution_id_propagation.py` installs a DEBUG file handler
+before entering `worker_main` to check both processes without changing production settings.
 
 ### Cross-boundary propagation rules
 
@@ -637,7 +670,7 @@ omit the suffix on direct unbound calls. Failure, timeout, and cancellation rows
 
 | Event | Level | Key fields | Module |
 | --- | --- | --- | --- |
-| `mcp_activity_recorded` | INFO | `operation`, `outcome`, `tool_name`, counts, `duration_ms` | `mcp_activity_log` |
+| `mcp_activity_recorded` | INFO | `operation`, `outcome`, `tool_name`, counts, `http_status`, `duration_ms`, `execution_id` | `mcp_activity_log` |
 | `mcp_activity_cleared` | INFO | `count` | `mcp_activity_log` |
 | `mcp_server_listening` | INFO | `host`, `port` | `qt/mcp_server` |
 | `mcp_server_start_failed` | ERROR/exception | `host`, `port`, `message` | `qt/mcp_server` |
@@ -790,8 +823,21 @@ opaque `instance_id` and `execution_id` (`-` when unbound) and never log variabl
 keys, secret values, or tool argument payloads. The four pinned worker log sites
 (`mcp_worker_fatal`, `mcp_worker_ipc_version_rejected`, and both
 `mcp_worker_debug_opcode_rejected` sites) as well as pre-mint / callback-fault / frozen
-`_reap_condemned` supervisor log sites remain intentionally unchanged. Per-tool-call correlation
-and `mcp_activity_recorded` remain owned by `PYPOST-1746`.
+`_reap_condemned` supervisor log sites remain intentionally unchanged. For individual calls see
+[MCP tool-call dispatch and observability](#mcp-tool-call-dispatch-and-observability-pypost-1746).
+
+#### MCP tool-call dispatch and observability (PYPOST-1746)
+
+Every row includes `execution_id` as its last field, with `-` when unbound.
+
+| Event | Level | Other fields | Module |
+| --- | --- | --- | --- |
+| `mcp_tool_call_started` | DEBUG | `tool`, `transport`, `method`, `mcp_arg_count` | `mcp_observability` |
+| `mcp_argument_validation_failed` | WARNING | `stage`, `transport`, `tool`, `param`, `expected_type` | `mcp_observability` |
+| `mcp_response_masking_applied` | DEBUG | `method`, `tool`, `selector_count` | `mcp_server_impl` |
+| `mcp_param_default_applied` | INFO | `method`, `param`, `default_applied=true`, `default_type` | `mcp_server_impl` |
+| `mcp_execution_variables_merged` | DEBUG | `env_var_count`, `hidden_key_count`, `mcp_arg_count`, `defaults_applied_count` | `mcp_server_impl` |
+| `MCPServerImpl: creating RequestService for MCP call` | DEBUG | — | `mcp_server_impl` |
 
 ### Metrics server
 
