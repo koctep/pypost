@@ -23,6 +23,7 @@ from pypost.ui.collection_item_dialogs import (
 
 from pypost.core.alert_manager import AlertManager
 from pypost.core.curl_generator import CurlGenerator
+from pypost.core.execution_context import execution_id_or_dash, new_execution_id
 from pypost.core.request_persisted_fields import (
     copy_request_for_isolated_tab,
     persisted_fields_equal,
@@ -54,7 +55,10 @@ from pypost.ui.presenters.tabs_presenter_draft import (
 from pypost.ui.presenters import tabs_presenter_hotkeys as tab_hotkeys
 from pypost.ui.presenters import tabs_presenter_lifecycle
 from pypost.ui.presenters import tabs_presenter_save
-from pypost.ui.presenters.tabs_presenter_worker import TabsPresenterWorkerHandlers
+from pypost.ui.presenters.tabs_presenter_worker import (
+    TabsPresenterWorkerHandlers,
+    coerce_execution_id,
+)
 from pypost.core.history_manager import HistoryManager
 from pypost.core.lifecycle import EnvironmentUpdateLedger, TeardownResult
 from pypost.core.metrics_protocol import MetricsTrackerProtocol, resolve_metrics
@@ -125,6 +129,7 @@ class RequestTab(QWidget):
         self.worker: RequestWorker | None = None
         self._request_generation = 0
         self._terminal_claimed = False
+        self._execution_id: str | None = None
 
     def _on_editor_send_requested(self, request_data: RequestData) -> None:
         self.send_requested.emit(self, request_data)
@@ -822,21 +827,25 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
             self._clear_tab_worker(sender_tab, reason="stale", request_data=request_data)
 
         if sender_tab.worker is not None and sender_tab.worker.isRunning():
+            stop_eid = coerce_execution_id(getattr(sender_tab.worker, "execution_id", None))
             logger.info(
-                "request_stop_requested method=%s url=%s",
+                "request_stop_requested method=%s url=%s execution_id=%s",
                 request_data.method,
                 request_data.url,
+                execution_id_or_dash(stop_eid),
             )
             sender_tab.worker.stop()
             sender_tab.request_editor.send_btn.setEnabled(False)
             sender_tab.request_editor.send_btn.setText("Stopping...")
             return
 
+        execution_id = new_execution_id()
         logger.info(
-            "request_send_initiated method=%s url=%s request_id=%s",
+            "request_send_initiated method=%s url=%s request_id=%s execution_id=%s",
             request_data.method,
             request_data.url,
             request_data.id,
+            execution_id,
         )
         self._metrics.track_request_sent(request_data.method)
 
@@ -861,12 +870,16 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
             alert_manager=self._alert_manager,
             default_retry_policy=self._settings.default_retry_policy,
             max_response_bytes=self._settings.max_response_bytes,
+            execution_id=execution_id,
         )
         sender_tab._request_generation += 1
         sender_tab._terminal_claimed = False
+        sender_tab._execution_id = execution_id
         generation = sender_tab._request_generation
         worker.request_finished.connect(
-            lambda resp, t=sender_tab, g=generation: self._on_request_finished(t, resp, g)
+            lambda resp, t=sender_tab, g=generation, eid=execution_id: (
+                self._on_request_finished(t, resp, g, execution_id=eid)
+            )
         )
         worker.error.connect(
             lambda err, t=sender_tab, g=generation: self._on_request_error(t, err, g)
@@ -876,7 +889,9 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
             Qt.ConnectionType.DirectConnection,
         )
         worker.script_output.connect(
-            lambda logs, err: self._on_script_output(sender_tab, logs, err)
+            lambda logs, err, t=sender_tab, eid=execution_id: (
+                self._on_script_output(t, logs, err, execution_id=eid)
+            )
         )
         worker.chunk_received.connect(lambda chunk: self._on_chunk_received(sender_tab, chunk))
         worker.headers_received.connect(

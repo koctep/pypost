@@ -7,6 +7,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QThread, Signal
 
 from pypost.core.alert_manager import AlertManager
+from pypost.core.execution_context import execution_context, get_execution_id, new_execution_id
 from pypost.core.history_manager import HistoryManager
 from pypost.core.metrics_protocol import MetricsTrackerProtocol
 from pypost.core.execute_request_protocol import ExecuteRequestProtocol
@@ -50,12 +51,16 @@ class RequestWorker(QThread):
         max_response_bytes: int | None = None,
         service: ExecuteRequestProtocol | None = None,
         service_factory: Callable[[], ExecuteRequestProtocol] | None = None,
+        execution_id: str | None = None,
     ):
         super().__init__()
         self.request_data = request_data
         self.variables = variables or {}
         self.hidden_keys = hidden_keys or set()
         self._collection_name = collection_name
+        self.execution_id = (
+            (execution_id or "").strip() or get_execution_id() or new_execution_id()
+        )
         if template_service is not None:
             logger.debug("RequestWorker: propagating TemplateService id=%d", id(template_service))
         logger.debug(
@@ -95,86 +100,71 @@ class RequestWorker(QThread):
         on this worker; create a new ``RequestWorker`` for subsequent sends.
         """
         logger.debug(
-            "worker_stop_requested method=%s url=%s",
+            "worker_stop_requested method=%s url=%s execution_id=%s",
             self.request_data.method,
             self.request_data.url,
+            self.execution_id,
         )
         self._stop_event.set()
 
     def run(self):
-        logger.debug(
-            "worker_run_started method=%s url=%s request_id=%s",
-            self.request_data.method,
-            self.request_data.url,
-            self.request_data.id,
-        )
-        try:
-            # Define callback for streaming
-            def on_chunk(chunk: str):
-                self.chunk_received.emit(chunk)
-
-            # Define callback for checking stop flag
-            def check_stop():
-                return self._stop_event.is_set()
-
-            # Define callback for headers
-            def on_headers(status, headers):
-                self.headers_received.emit(status, headers)
-
-            # Define callback for retry progress
-            def on_retry(attempt: int, max_retries: int, err: ExecutionError) -> None:
-                self.retry_attempt.emit(attempt, max_retries, err)
-
-            result = self.service.execute(
-                self.request_data,
-                self.variables,
-                stream_callback=on_chunk,
-                stop_flag=check_stop,
-                headers_callback=on_headers,
-                collection_name=self._collection_name,
-                request_name=self.request_data.name,
-                retry_callback=on_retry,
-                hidden_keys=self.hidden_keys,
-            )
-
-            script_err = None
-            if (
-                result.execution_error
-                and result.execution_error.category == ErrorCategory.SCRIPT
-            ):
-                script_err = result.execution_error.detail
-            if result.script_logs or script_err:
-                self.script_output.emit(result.script_logs, script_err)
-
-            if result.updated_variables:
-                self.env_update.emit(result.updated_variables)
-
-            if (
-                result.execution_error
-                and result.execution_error.category == ErrorCategory.CANCELLED
-            ):
-                logger.debug(
-                    "worker_run_cancelled method=%s url=%s",
-                    self.request_data.method,
-                    self.request_data.url,
-                )
-                self.error.emit(result.execution_error)
-                return
-
-            stopped = self._stop_event.is_set()
+        with execution_context(self.execution_id):
             logger.debug(
-                "worker_run_completed method=%s url=%s stopped=%s",
+                "worker_run_started method=%s url=%s request_id=%s execution_id=%s",
                 self.request_data.method,
                 self.request_data.url,
-                stopped,
+                self.request_data.id,
+                self.execution_id,
             )
-            self.request_finished.emit(result.response)
-        except Exception as exc:
-            logger.error("RequestWorker unexpected error: %s", exc, exc_info=True)
-            self.error.emit(
-                ExecutionError(
-                    category=ErrorCategory.UNKNOWN,
-                    message="An unexpected error occurred.",
-                    detail=str(exc),
+            try:
+                result = self.service.execute(
+                    self.request_data,
+                    self.variables,
+                    stream_callback=self.chunk_received.emit,
+                    stop_flag=self._stop_event.is_set,
+                    headers_callback=self.headers_received.emit,
+                    collection_name=self._collection_name,
+                    request_name=self.request_data.name,
+                    retry_callback=self.retry_attempt.emit,
+                    hidden_keys=self.hidden_keys,
                 )
-            )
+
+                err = result.execution_error
+                script_err = err.detail if err and err.category == ErrorCategory.SCRIPT else None
+                if result.script_logs or script_err:
+                    self.script_output.emit(result.script_logs, script_err)
+
+                if result.updated_variables:
+                    self.env_update.emit(result.updated_variables)
+
+                if err and err.category == ErrorCategory.CANCELLED:
+                    logger.debug(
+                        "worker_run_cancelled method=%s url=%s",
+                        self.request_data.method,
+                        self.request_data.url,
+                    )
+                    self.error.emit(err)
+                    return
+
+                logger.debug(
+                    "worker_run_completed method=%s url=%s stopped=%s execution_id=%s",
+                    self.request_data.method,
+                    self.request_data.url,
+                    self._stop_event.is_set(),
+                    self.execution_id,
+                )
+                self.request_finished.emit(result.response)
+            except Exception as exc:
+                logger.error(
+                    "RequestWorker unexpected error: %s execution_id=%s",
+                    exc,
+                    self.execution_id,
+                    exc_info=True,
+                )
+                self.error.emit(
+                    ExecutionError(
+                        category=ErrorCategory.UNKNOWN,
+                        message="An unexpected error occurred.",
+                        detail=str(exc),
+                    )
+                )

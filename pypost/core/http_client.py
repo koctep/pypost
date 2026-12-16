@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import requests
 
 from pypost.core.cancellation import CancellationToken
+from pypost.core.execution_context import execution_id_or_dash
 from pypost.core.http_response_body_reader import read_streamed_body
 from pypost.core.http_sse import (
     SSE_PROBE_CONNECT_TIMEOUT,
@@ -160,10 +161,11 @@ class HTTPClient:
                 else "dot_path_segment_rejected"
             )
             logger.error(
-                "%s method=%s url=%r",
+                "%s method=%s url=%r execution_id=%s",
                 event,
                 request_data.method,
                 self._template_error_log_url(url, variables),
+                execution_id_or_dash(),
             )
             raise
 
@@ -342,10 +344,11 @@ class HTTPClient:
             content_type = response.headers.get("Content-Type", "")
             if request_data.method == "GET" and _is_sse_content_type(content_type):
                 logger.debug(
-                    "sse_stream_detected method=%s url=%s content_type=%s",
+                    "sse_stream_detected method=%s url=%s content_type=%s execution_id=%s",
                     request_data.method,
                     self._error_log_url(url, variables),
                     content_type,
+                    execution_id_or_dash(),
                 )
                 return HTTPRequestResult(
                     response=self._handle_sse_response(response, request_data, start_time),
@@ -371,21 +374,23 @@ class HTTPClient:
             if truncated:
                 self._metrics.track_response_body_truncated(request_data.method)
                 logger.warning(
-                    "response_body_truncated method=%s url=%s max_bytes=%d",
+                    "response_body_truncated method=%s url=%s max_bytes=%d execution_id=%s",
                     request_data.method,
                     self._error_log_url(url, variables),
                     self._max_response_bytes,
+                    execution_id_or_dash(),
                 )
                 content = f"{content}{TRUNCATION_NOTICE}"
 
             end_time = time.time()
             self._metrics.track_response_received(request_data.method, str(response.status_code))
             logger.debug(
-                "request_complete method=%s status=%d elapsed_ms=%.0f size=%d",
+                "request_complete method=%s status=%d elapsed_ms=%.0f size=%d execution_id=%s",
                 request_data.method,
                 response.status_code,
                 (end_time - start_time) * 1000,
                 len(content.encode("utf-8")),
+                execution_id_or_dash(),
             )
             return HTTPRequestResult(
                 response=ResponseData(
