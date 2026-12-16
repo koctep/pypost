@@ -400,6 +400,30 @@ nd = 1
 cc = 3
 nd = 0
 
+[functions."pypost/core/mcp_worker_process.py::_instance_id_label"]
+# PYPOST-1744: format non-blank instance_id or '-' for worker logs; measured 3 / 1.
+# Target: PYPOST-1744.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._dispatch_with_context"]
+# PYPOST-1744: wrap IPC handler dispatch in optional_execution_context; measured 2 / 1.
+# Target: PYPOST-1744.
+cc = 2
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._record_start_identity"]
+# PYPOST-1744: record optional instance_id and execution_id from START; measured 3 / 1.
+# Target: PYPOST-1744.
+cc = 3
+nd = 1
+
+[functions."pypost/core/mcp_worker_process.py::_WorkerSession._uvicorn_args"]
+# PYPOST-1744: build _run_uvicorn args keeping legacy 5-tuple when unbound; measured 3 / 1.
+# Target: PYPOST-1744.
+cc = 3
+nd = 1
+
 [functions."pypost/ui/dialogs/mcp_servers_dialog.py::_McpServerEditor.__init__"]
 # PYPOST-1717 seed: measured 43 / 4 at ef032ce3; audit (PYPOST-1616) 43 / 4.
 # PYPOST-1722: lowered 43 / 4 -> 1 / 0 after section-builder split (base eb78876b).

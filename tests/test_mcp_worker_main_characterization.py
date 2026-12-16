@@ -374,7 +374,7 @@ def _start_events(kind: str, *, register: bool) -> list[str]:
     """Expected event sequence from the START ``poll`` to ``thread_start``."""
     events = [
         "poll", "recv", "snapshot", "decode_tools", "template_service", "activity_log",
-        TS_LOG + kind, f"impl_init:{kind}",
+        f"{TS_LOG}{kind} instance_id=- execution_id=-", f"impl_init:{kind}",
     ]
     if register:
         events.append("register_tools")
@@ -417,7 +417,11 @@ def test_ch1_start_local_full_payload_order_and_thread(
     assert conn.sent == [make_message("STARTED", pid=1, host="10.0.0.5", port=8123)]
     assert conn.lock_held == [True]
     assert _records(caplog) == [
-        (logging.DEBUG, "mcp_worker_template_service_initialized server_type=local"),
+        (
+            logging.DEBUG,
+            "mcp_worker_template_service_initialized server_type=local "
+            "instance_id=- execution_id=-",
+        ),
     ]
 
 
@@ -491,7 +495,11 @@ def test_ch3_start_proxy_settings_order_and_no_register(
     assert impl.kwargs["variable_supplier"]() == {"API_TOKEN": "SECRET-VALUE"}
     assert h.threads[0].args[0] is impl and h.threads[0].start_calls == 1
     assert _records(caplog) == [
-        (logging.DEBUG, "mcp_worker_template_service_initialized server_type=proxy"),
+        (
+            logging.DEBUG,
+            "mcp_worker_template_service_initialized server_type=proxy "
+            "instance_id=- execution_id=-",
+        ),
     ]
 
 
@@ -546,8 +554,14 @@ def test_ch5_update_variables_late_bound_suppliers(
     ]
     ack = make_message("ACK", correlating="UPDATE_VARIABLES")
     assert conn.sent == [ack, ack]
-    log_1 = "log:DEBUG:mcp_worker_variables_updated variable_count=2 hidden_count=1"
-    log_2 = "log:DEBUG:mcp_worker_variables_updated variable_count=0 hidden_count=0"
+    log_1 = (
+        "log:DEBUG:mcp_worker_variables_updated variable_count=2 hidden_count=1 "
+        "instance_id=- execution_id=-"
+    )
+    log_2 = (
+        "log:DEBUG:mcp_worker_variables_updated variable_count=0 hidden_count=0 "
+        "instance_id=- execution_id=-"
+    )
     tail = h.events[h.events.index(log_1):]
     assert tail == [
         log_1, "send:ACK", "poll", "poll", "recv", log_2, "send:ACK", "poll", "poll", "close",
@@ -630,13 +644,19 @@ def test_ch8_update_tools_failure_logs_and_continues(
 
     error = make_message("WORKER_ERROR", message="update_tools failed: ValueError")
     assert conn.sent == [error, _pong("after")]
-    log = "log:ERROR:mcp_worker_update_tools_failed error=ValueError"
+    log = (
+        "log:ERROR:mcp_worker_update_tools_failed "
+        "instance_id=- execution_id=- error=ValueError"
+    )
     assert h.events[h.events.index(log) - 1:h.events.index(log) + 2] == [
         "register_tools", log, "send:WORKER_ERROR",
     ]
     (record,) = [r for r in caplog.records if r.name == LOGGER_NAME and r.levelno >= 30]
     assert record.levelno == logging.ERROR and record.exc_info is None
-    assert record.getMessage() == "mcp_worker_update_tools_failed error=ValueError"
+    assert (
+        record.getMessage()
+        == "mcp_worker_update_tools_failed instance_id=- execution_id=- error=ValueError"
+    )
 
 
 def test_ch9_update_tools_ack_send_failure_inside_try(
@@ -654,7 +674,12 @@ def test_ch9_update_tools_ack_send_failure_inside_try(
     assert [p["type"] for p in conn.attempts] == ["ACK", "WORKER_ERROR", "HEARTBEAT_PONG"]
     assert conn.sent == [error, _pong(5)]
     errors = [(lvl, m) for lvl, m in _records(caplog) if lvl >= logging.WARNING]
-    assert errors == [(logging.ERROR, "mcp_worker_update_tools_failed error=RuntimeError")]
+    assert errors == [
+        (
+            logging.ERROR,
+            "mcp_worker_update_tools_failed instance_id=- execution_id=- error=RuntimeError",
+        )
+    ]
 
 
 def test_ch10_heartbeat_before_start(h: Harness, caplog: pytest.LogCaptureFixture) -> None:
