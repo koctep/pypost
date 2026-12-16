@@ -68,9 +68,10 @@ in `pypost/core/execution_context.py`).
 
 This section defines the shared execution-identifier helper and cross-boundary propagation contract
 introduced in `PYPOST-1742`, along with the GUI HTTP send-chain runtime instrumentation landed in
-`PYPOST-1743` and the process-mode MCP worker IPC/supervisor chain landed in `PYPOST-1744`. Runtime
-instrumentation and `## Domain Event Catalog` row updates for the remaining operational chains land
-separately in `PYPOST-1745` and `PYPOST-1746`.
+`PYPOST-1743`, the process-mode MCP worker IPC/supervisor chain landed in `PYPOST-1744`, and the Git
+library and subprocess spawn chain landed in `PYPOST-1745`. Runtime instrumentation and
+`## Domain Event Catalog` row updates for the remaining MCP tool-call chain land separately in
+`PYPOST-1746`.
 
 ### Canonical field and token format
 
@@ -145,7 +146,7 @@ below defines the contract and tracks per-chain runtime instrumentation:
 | --- | --- | --- | --- |
 | **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` → `TabsPresenterWorkerHandlers` | `PYPOST-1743` (implemented) |
 | **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` (implemented) |
-| **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` |
+| **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` (implemented) |
 | **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` |
 
 ### GUI HTTP send chain (PYPOST-1743)
@@ -285,6 +286,82 @@ Process-mode MCP workers run in headless `spawn` subprocesses that share neither
      `MCPServerImpl` and `mcp_activity_recorded` enrichment belong to `PYPOST-1746` and reuse the
      `ACTIVITY_RECORDED` envelope forwarding and supervisor `optional_execution_context` binding
      landed here.
+
+### Git library operations and subprocess spawns (PYPOST-1745)
+
+End-to-end `execution_id` correlation across `LibraryManagerService`
+(`pypost/core/library_manager_service.py`) and `GitLibraryService` (`pypost/core/git_service.py`)
+links facade entry points, nested Git helpers, spawned `git` OS subprocesses, and cross-thread
+process-tree termination without changing `LibraryManagerProtocol` or importing `PySide6`:
+
+1. **Facade entry-point context wrapping (`LibraryManagerService._library_operation_context`)**:
+   - Private context manager `_library_operation_context(self, operation: str, library_id: str)`
+     wraps `ensure_execution_context() as eid` across all **10** public entry points — `inspect`,
+     `status`, `clone`, `check_dirty`, `list_branches`, `pull`, `commit`, `push`, `switch_branch`,
+     and `delete` — and emits
+     `DEBUG library_operation_started operation=%s library_id=%s execution_id=%s` with the closed
+     operation literal, opaque `library_id`, and active 16-hex `execution_id`.
+   - `ensure_execution_context()` guarantees deterministic `ContextVar` token reset in `finally`,
+     so nested calls share one outer `execution_id` while consecutive operations mint distinct
+     identifiers.
+2. **Git service operation wrapping (`GitLibraryService`)**:
+   - All **19** public Git operations wrap their execution in `with ensure_execution_context():` —
+     **12** primary operations (`check_dirty`, `discover_manifest`, `clone`, `fetch`, `pull`,
+     `status`, `list_branches`, `checkout`, `commit`, `push`, `delete_library`,
+     `delete_library_at`) and **7** path-aware `*_at` delegates (`commit_at`, `push_at`,
+     `check_dirty_at`, `status_at`, `pull_at`, `checkout_at`, `list_branches_at`).
+   - Nested calls inside a managed library operation (for example `LibraryManagerService.clone` →
+     `GitLibraryService.clone` → `discover_manifest`, or `pull` / `checkout` → `check_dirty`, or
+     `*_at` delegates) automatically share the active outer `execution_id`; direct standalone calls
+     mint their own fresh 16-hex identifier and reset it in `finally`. Direct unbound calls to
+     internal helpers emit `execution_id=-` via `execution_id_or_dash()`.
+3. **Subprocess spawn logging and cross-thread cancellation (`_run_git`, `_terminate_process_tree`)**:
+   - On the spawning thread before `subprocess.Popen`, `_run_git` captures
+     `subcommand = args[0] if args else "unknown"` (always a Git verb such as `clone`, `fetch`,
+     `pull`, `status`, or `push` — never raw URLs, credentials, or commit text) and
+     `eid = execution_id_or_dash()`.
+   - Immediately after `subprocess.Popen` succeeds and before registering `_on_cancel`, `_run_git`
+     emits Epic AC-4 `DEBUG git_subprocess_spawned subcommand=%s pid=%s execution_id=%s`.
+   - Because `_on_cancel` callbacks may run on a different OS thread where Python `contextvars` do
+     not propagate, both `_on_cancel` and `subprocess.TimeoutExpired` pass the captured `eid`
+     explicitly into `_terminate_process_tree(proc, execution_id=eid)`. `_terminate_process_tree`
+     resolves `eid = execution_id_or_dash(execution_id)` across all 3 termination log sites
+     (`git_process_tree_terminated` for `escalated=False` / `escalated=True` and
+     `git_process_tree_kill_escalated`), preventing `"-"` fallback or cancelling-thread context
+     bleed.
+4. **Formatting contract and `TD-12` boundary (39 in-scope sites vs. 13 excluded sites)**:
+   - **39 in-scope enriched sites** (2 new `DEBUG` sites + 37 existing sites; 100% lazy `%`
+     formatting, zero log-level changes, `sanitize_git_url(url)` preserved, zero auth credentials
+     or commit messages logged):
+     - `library_manager_service.py` (**3** sites): `library_operation_started` (new `DEBUG`),
+       `library_manager_get_connection_lookup` (`DEBUG`), and `library_clone_cleanup_skipped`
+       (`WARNING`).
+     - `git_service.py` (**36** sites): `git_subprocess_spawned` (new `DEBUG`, Epic AC-4),
+       `git_binary_not_found` (`TD-6`-retained `ERROR`), `git_process_tree_terminated` (2 `DEBUG`
+       sites), `git_process_tree_kill_escalated` (`WARNING`), `git_check_dirty_started`,
+       `git_check_dirty_skipped_no_repo`, `git_dirty_tree_detected`, `git_dirty_tree_clean`,
+       `git_manifest_discovery_started`, `git_manifest_discovered`, `git_manifest_not_found` (2
+       sites), `git_clone_started`, `git_clone_destination_not_empty`,
+       `git_clone_force_clearing_destination`, `git_clone_success`, `git_fetch_started`,
+       `git_fetch_success`, `git_pull_started`, `git_pull_blocked_dirty_tree`, `git_pull_success`,
+       `git_status_started`, `git_status_completed`, `git_list_branches_started`,
+       `git_list_branches_completed`, `git_checkout_started`, `git_checkout_blocked_dirty_tree`,
+       `git_checkout_success`, `git_commit_started`, `git_commit_success`, `git_push_started`,
+       `git_push_success`, `git_library_deleted` (2 sites: `delete_library` and
+       `delete_library_at`), and `git_library_delete_skipped_not_found`.
+   - **Excluded `TD-12` (`PYPOST-1669`) boundary (13 call sites untouched)**:
+     - `library_manager_service.py` (**4** sites): `library_manager_list_connections_cancelled`,
+       `library_manager_get_connection_cancelled`, `library_manager_read_manifest_cancelled`, and
+       `library_clone_cleanup_failed`.
+     - `git_service.py` (**9** sites): `git_command_cancelled`, `git_command_timeout`,
+       `git_status_check_failed`, `git_clone_cancelled`, `git_clone_failed`, `git_fetch_failed`,
+       `git_pull_failed`, `git_list_branches_failed`, and `git_checkout_failed`.
+     - These 13 failure, timeout, and cancellation sites do **not** emit `execution_id` in
+       `PYPOST-1745`. Because their enclosing operations already execute inside
+       `ensure_execution_context()`, `PYPOST-1669` (`TD-12`) can enrich them directly via
+       `execution_id_or_dash()` without adding new context plumbing.
+   - `execution_id` is never attached as a Prometheus metric label (high cardinality); Git failure
+     counters belong to `PYPOST-1662` (`TD-5`).
 
 ### Cross-boundary propagation rules
 
@@ -819,6 +896,77 @@ Treat `endpoint` and webhook `target` as potentially sensitive — see
 | `websocket_tls_errors_encountered` | WARNING | `count`, `ignored`, `summary` | `websocket_session` |
 | `websocket_transport_ssl_errors_encountered` | WARNING | `count`, `errors` | `websocket_transport` |
 
+### Git libraries and subprocesses (PYPOST-1745)
+
+Managed Git library operations run through `LibraryManagerService`
+(`pypost/core/library_manager_service.py`) and `GitLibraryService` (`pypost/core/git_service.py`).
+See [Git library operations and subprocess spawns (PYPOST-1745)](#git-library-operations-and-subprocess-spawns-pypost-1745)
+and [git_library_service.md](git_library_service.md).
+
+| Event | Level | Key fields | Module |
+| --- | --- | --- | --- |
+| `library_operation_started` | DEBUG | `operation`, `library_id`, `execution_id` | `library_manager_service` |
+| `library_manager_get_connection_lookup` | DEBUG | `stable_id`, `execution_id` | `library_manager_service` |
+| `library_clone_cleanup_skipped` | WARNING | `library_id`, `execution_id` | `library_manager_service` |
+| `library_manager_list_connections_cancelled` | DEBUG | — | `library_manager_service` |
+| `library_manager_get_connection_cancelled` | DEBUG | `stable_id` | `library_manager_service` |
+| `library_manager_read_manifest_cancelled` | DEBUG | `stable_id` | `library_manager_service` |
+| `library_clone_cleanup_failed` | ERROR | `library_id`, `error_type` | `library_manager_service` |
+| `git_subprocess_spawned` | DEBUG | `subcommand`, `pid`, `execution_id` | `git_service` |
+| `git_process_tree_terminated` | DEBUG | `pid`, `escalated`, `execution_id` | `git_service` |
+| `git_process_tree_kill_escalated` | WARNING | `pid`, `grace_s`, `execution_id` | `git_service` |
+| `git_binary_not_found` | ERROR | `binary`, `error`, `execution_id` (`TD-6`-retained) | `git_service` |
+| `git_command_cancelled` | INFO | `subcommand` | `git_service` |
+| `git_command_timeout` | ERROR | `subcommand`, `timeout` | `git_service` |
+| `git_check_dirty_started` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_check_dirty_skipped_no_repo` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_status_check_failed` | WARNING | `repo`, `stderr` | `git_service` |
+| `git_dirty_tree_detected` | DEBUG | `library_id`, `count`, `files`, `execution_id` | `git_service` |
+| `git_dirty_tree_clean` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_manifest_discovery_started` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_manifest_discovered` | DEBUG | `library_id`, `path`, `execution_id` | `git_service` |
+| `git_manifest_not_found` | DEBUG | `library_id` (+ `reason=no_repo_dir` when repo dir missing), `execution_id` | `git_service` |
+| `git_clone_started` | INFO | `library_id`, `url` (sanitized), `branch`, `force`, `execution_id` | `git_service` |
+| `git_clone_destination_not_empty` | WARNING | `path`, `execution_id` | `git_service` |
+| `git_clone_force_clearing_destination` | INFO | `path`, `execution_id` | `git_service` |
+| `git_clone_cancelled` | INFO | `library_id`, `path`, `cleaned_up` | `git_service` |
+| `git_clone_failed` | ERROR | `url` (sanitized), `code`, `stderr` | `git_service` |
+| `git_clone_success` | INFO | `library_id`, `path`, `manifest`, `execution_id` | `git_service` |
+| `git_fetch_started` | INFO | `library_id`, `remote`, `execution_id` | `git_service` |
+| `git_fetch_failed` | ERROR | `library_id`, `code`, `stderr` | `git_service` |
+| `git_fetch_success` | INFO | `library_id`, `remote`, `execution_id` | `git_service` |
+| `git_pull_started` | INFO | `library_id`, `remote`, `branch`, `force`, `execution_id` | `git_service` |
+| `git_pull_blocked_dirty_tree` | WARNING | `library_id`, `files`, `execution_id` | `git_service` |
+| `git_pull_failed` | ERROR | `library_id`, `code`, `stderr` | `git_service` |
+| `git_pull_success` | INFO | `library_id`, `remote`, `execution_id` | `git_service` |
+| `git_status_started` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_status_completed` | DEBUG | `library_id`, `branch`, `clean`, `ahead`, `behind`, `dirty_count`, `untracked_count`, `execution_id` | `git_service` |
+| `git_list_branches_started` | DEBUG | `library_id`, `execution_id` | `git_service` |
+| `git_list_branches_failed` | WARNING | `library_id`, `stderr` | `git_service` |
+| `git_list_branches_completed` | DEBUG | `library_id`, `count`, `execution_id` | `git_service` |
+| `git_checkout_started` | INFO | `library_id`, `branch`, `create`, `force`, `execution_id` | `git_service` |
+| `git_checkout_blocked_dirty_tree` | WARNING | `library_id`, `files`, `execution_id` | `git_service` |
+| `git_checkout_failed` | ERROR | `library_id`, `branch`, `code`, `stderr` | `git_service` |
+| `git_checkout_success` | INFO | `library_id`, `branch`, `execution_id` | `git_service` |
+| `git_commit_started` | INFO | `library_id`, `execution_id` | `git_service` |
+| `git_commit_success` | INFO | `library_id`, `hash`, `execution_id` | `git_service` |
+| `git_push_started` | INFO | `library_id`, `remote`, `branch`, `execution_id` | `git_service` |
+| `git_push_success` | INFO | `library_id`, `branch`, `execution_id` | `git_service` |
+| `git_library_deleted` | INFO | `library_id` (+ `path` in `delete_library`), `execution_id` | `git_service` |
+| `git_library_delete_skipped_not_found` | DEBUG | `library_id`, `path`, `execution_id` | `git_service` |
+
+All rows listing `execution_id` above (**39** call sites total: **3** in `library_manager_service`
+and **36** in `git_service`, where `git_process_tree_terminated`, `git_manifest_not_found`, and
+`git_library_deleted` each span two call sites) emit `execution_id=<16-hex>` when bound and
+`execution_id=-` when invoked unbound (with `_terminate_process_tree` receiving the spawning
+thread's captured `eid` across cancellation threads). All **13** failure, timeout, and cancellation
+rows without `execution_id` (`library_manager_list_connections_cancelled`,
+`library_manager_get_connection_cancelled`, `library_manager_read_manifest_cancelled`,
+`library_clone_cleanup_failed`, `git_command_cancelled`, `git_command_timeout`,
+`git_status_check_failed`, `git_clone_cancelled`, `git_clone_failed`, `git_fetch_failed`,
+`git_pull_failed`, `git_list_branches_failed`, and `git_checkout_failed`) remain strictly untouched
+for `PYPOST-1669` (`TD-12`).
+
 ## Legacy Migration
 
 Legacy messages fall into three patterns. **Migrate when touching a file** — no big-bang rewrite
@@ -965,4 +1113,5 @@ Update this document when adding new domains or stable public events operators r
 | [agent_e2e_failure_artifacts.md](agent_e2e_failure_artifacts.md) | Failure snapshot dumps (PYPOST-860 / 875 / 876) |
 | [testing.md](testing.md) | pytest `log_cli`, CI guardrails |
 | [mcp_integration.md](mcp_integration.md) | MCP activity viewer |
+| [git_library_service.md](git_library_service.md) | Git collection library lifecycle, hybrid auth, and subprocess execution |
 | [security_audit.md](security_audit.md) | Secrets in logs |
