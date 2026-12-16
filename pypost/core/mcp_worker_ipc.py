@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from pypost.core.execution_context import EXECUTION_ID_FIELD
 from pypost.core.mcp_activity_log import McpActivityEntry
 
 MSG_V = 1
@@ -76,9 +77,28 @@ MsgType = Literal[
 ]
 
 
-def make_message(msg_type: MsgType, **payload: Any) -> dict[str, Any]:
-    """Build a versioned IPC envelope."""
-    return {"v": MSG_V, "type": msg_type, **payload}
+def make_message(
+    msg_type: MsgType,
+    *,
+    execution_id: str | None = None,
+    **payload: Any,
+) -> dict[str, Any]:
+    """Build a versioned IPC envelope with an optional execution_id."""
+    envelope: dict[str, Any] = {"v": MSG_V, "type": msg_type, **payload}
+    if execution_id is not None:
+        normalized = execution_id.strip()
+        if normalized:
+            envelope[EXECUTION_ID_FIELD] = normalized
+    return envelope
+
+
+def message_execution_id(message: dict[str, Any]) -> str | None:
+    """Return the non-empty string execution_id from an IPC envelope, or None."""
+    raw = message.get(EXECUTION_ID_FIELD)
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    return stripped or None
 
 
 def message_type(message: dict[str, Any]) -> str:

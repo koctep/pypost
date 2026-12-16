@@ -16,6 +16,11 @@ from typing import Any, Literal, cast
 
 import uvicorn
 
+from pypost.core.execution_context import (
+    execution_id_or_dash,
+    get_execution_id,
+    optional_execution_context,
+)
 from pypost.core.mcp_activity_log import McpActivityLog
 from pypost.core.mcp_proxy_server_impl import MCPProxyServerImpl
 from pypost.core.mcp_server_impl import MCPServerImpl
@@ -24,6 +29,7 @@ from pypost.core.mcp_worker_ipc import (
     decode_tools,
     encode_activity_entry,
     make_message,
+    message_execution_id,
     message_type,
     validate_message_version,
 )
@@ -41,6 +47,13 @@ _ALLOW_DEBUG_IPC_ENV = "PYPOST_MCP_ALLOW_DEBUG_IPC"
 
 def _debug_ipc_allowed() -> bool:
     return os.environ.get(_ALLOW_DEBUG_IPC_ENV) == "1"
+
+
+def _instance_id_label(instance_id: Any) -> str:
+    """Return a non-blank string instance_id, or '-' when unbound."""
+    if not isinstance(instance_id, str):
+        return "-"
+    return instance_id.strip() or "-"
 
 
 class _SnapshotStore:
@@ -73,77 +86,92 @@ def _run_uvicorn(
     port: int,
     stop_flag: dict[str, Any],
     send_ipc: Callable[[dict[str, Any]], None],
+    instance_id: str | None = None,
+    execution_id: str | None = None,
 ) -> None:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     server_instance: uvicorn.Server | None = None
-    try:
-        app = impl.create_app()
-        config = uvicorn.Config(
-            app=app,
-            host=host,
-            port=port,
-            loop="asyncio",
-            log_config=None,
-            log_level="warning",
-        )
-        server_instance = uvicorn.Server(config)
-        # Supervisor owns SIGTERM/SIGKILL; child reacts to IPC STOP.
-        # setattr: uvicorn 0.54+ uses capture_signals (no-op off main thread);
-        # keep install_signal_handlers override for older uvicorn stubs/APIs.
-        setattr(server_instance, "install_signal_handlers", lambda: None)
+    with optional_execution_context(execution_id):
+        try:
+            app = impl.create_app()
+            config = uvicorn.Config(
+                app=app,
+                host=host,
+                port=port,
+                loop="asyncio",
+                log_config=None,
+                log_level="warning",
+            )
+            server_instance = uvicorn.Server(config)
+            # Supervisor owns SIGTERM/SIGKILL; child reacts to IPC STOP.
+            # setattr: uvicorn 0.54+ uses capture_signals (no-op off main thread);
+            # keep install_signal_handlers override for older uvicorn stubs/APIs.
+            setattr(server_instance, "install_signal_handlers", lambda: None)
 
-        original_startup = server_instance.startup
+            original_startup = server_instance.startup
 
-        async def startup_with_notify(sockets=None):
-            try:
-                await original_startup(sockets=sockets)
-            except Exception as exc:
+            async def startup_with_notify(sockets=None):
+                try:
+                    await original_startup(sockets=sockets)
+                except Exception as exc:
+                    send_ipc(
+                        make_message(
+                            "START_FAILED",
+                            execution_id=execution_id,
+                            message=format_bind_error(exc, host, port, "MCP server")
+                            if isinstance(exc, OSError)
+                            else f"MCP worker failed: {exc}",
+                        )
+                    )
+                    raise
+                send_ipc(
+                    make_message(
+                        "STARTED",
+                        execution_id=execution_id,
+                        pid=os.getpid(),
+                        host=host,
+                        port=port,
+                    )
+                )
+
+            setattr(server_instance, "startup", startup_with_notify)
+
+            # Expose for STOP handler.
+            stop_flag["server"] = server_instance
+            loop.run_until_complete(server_instance.serve())
+            if not getattr(server_instance, "started", False):
                 send_ipc(
                     make_message(
                         "START_FAILED",
-                        message=format_bind_error(exc, host, port, "MCP server")
-                        if isinstance(exc, OSError)
-                        else f"MCP worker failed: {exc}",
+                        execution_id=execution_id,
+                        message=f"MCP server on {host}:{port} failed to start",
                     )
                 )
-                raise
-            send_ipc(
-                make_message(
-                    "STARTED",
-                    pid=os.getpid(),
-                    host=host,
-                    port=port,
-                )
-            )
-
-        setattr(server_instance, "startup", startup_with_notify)
-
-        # Expose for STOP handler.
-        stop_flag["server"] = server_instance
-        loop.run_until_complete(server_instance.serve())
-        if not getattr(server_instance, "started", False):
+        except OSError as exc:
             send_ipc(
                 make_message(
                     "START_FAILED",
-                    message=f"MCP server on {host}:{port} failed to start",
+                    execution_id=execution_id,
+                    message=format_bind_error(exc, host, port, "MCP server"),
                 )
             )
-    except OSError as exc:
-        send_ipc(
-            make_message(
-                "START_FAILED",
-                message=format_bind_error(exc, host, port, "MCP server"),
+        except Exception as exc:
+            logger.exception(
+                "mcp_worker_start_failed instance_id=%s execution_id=%s",
+                _instance_id_label(instance_id),
+                execution_id_or_dash(execution_id),
             )
-        )
-    except Exception as exc:
-        logger.exception("mcp_worker_start_failed")
-        send_ipc(
-            make_message("START_FAILED", message=f"MCP worker failed: {exc}")
-        )
-    finally:
-        drain_pending_tasks(loop)
-        loop.close()
+            send_ipc(
+                make_message(
+                    "START_FAILED",
+                    execution_id=execution_id,
+                    message=f"MCP worker failed: {exc}",
+                )
+            )
+        finally:
+            drain_pending_tasks(loop)
+            loop.close()
 
 
 def worker_main(conn: Any) -> None:
@@ -155,7 +183,13 @@ def worker_main(conn: Any) -> None:
     except Exception:
         logger.exception("mcp_worker_fatal")
         try:
-            session.send(make_message("WORKER_ERROR", message="fatal worker error"))
+            session.send(
+                make_message(
+                    "WORKER_ERROR",
+                    execution_id=session.execution_id,
+                    message="fatal worker error",
+                )
+            )
         except Exception:
             pass
         raise
@@ -177,6 +211,8 @@ class _WorkerSession:
         self.conn = conn
         self.store: _SnapshotStore | None = None
         self.impl: MCPServerImpl | MCPProxyServerImpl | None = None
+        self.instance_id: str | None = None
+        self.execution_id: str | None = None
         self.hang_mode = False
         self.stop_flag: dict[str, Any] = {"stop": False, "server": None}
         self.serve_thread: threading.Thread | None = None
@@ -233,7 +269,43 @@ class _WorkerSession:
         handler = self._handlers.get(message_type(message))
         if handler is None:
             return True
-        return handler(message)
+        return self._dispatch_with_context(handler, message)
+
+    def _dispatch_with_context(
+        self,
+        handler: Callable[[dict[str, Any]], bool],
+        message: dict[str, Any],
+    ) -> bool:
+        """Dispatch an IPC handler under optional message or session execution context."""
+        eid = message_execution_id(message) or self.execution_id
+        with optional_execution_context(eid):
+            return handler(message)
+
+    def _record_start_identity(self, message: dict[str, Any]) -> None:
+        """Record optional instance_id and execution_id from START."""
+        raw_instance_id = message.get("instance_id")
+        if isinstance(raw_instance_id, str) and raw_instance_id.strip():
+            self.instance_id = raw_instance_id.strip()
+        self.execution_id = message_execution_id(message)
+
+    def _uvicorn_args(
+        self,
+        impl: MCPServerImpl | MCPProxyServerImpl,
+        host: str,
+        port: int,
+    ) -> tuple[Any, ...]:
+        """Build _run_uvicorn thread args; keep legacy 5-tuple when identity is unbound."""
+        if self.instance_id is None and self.execution_id is None:
+            return (impl, host, port, self.stop_flag, self.send)
+        return (
+            impl,
+            host,
+            port,
+            self.stop_flag,
+            self.send,
+            self.instance_id,
+            self.execution_id,
+        )
 
     def _reject_version(self, exc: McpProtocolVersionError) -> bool:
         """Log a version mismatch and report it to the supervisor.
@@ -250,6 +322,7 @@ class _WorkerSession:
             self.send(
                 make_message(
                     "START_FAILED",
+                    execution_id=self.execution_id,
                     message=f"Incompatible IPC protocol version: {exc}",
                 )
             )
@@ -257,6 +330,7 @@ class _WorkerSession:
         self.send(
             make_message(
                 "WORKER_ERROR",
+                execution_id=self.execution_id,
                 message=f"Incompatible IPC protocol version: {exc}",
             )
         )
@@ -265,6 +339,7 @@ class _WorkerSession:
     def _handle_start(self, message: dict[str, Any]) -> bool:
         if self.store is not None:
             return True
+        self._record_start_identity(message)
         store = _SnapshotStore(*_snapshot_fields(message))
         self.store = store
         tools = decode_tools(list(message.get("tools") or []))
@@ -278,7 +353,7 @@ class _WorkerSession:
 
         self.serve_thread = threading.Thread(
             target=_run_uvicorn,
-            args=(impl, host, port, self.stop_flag, self.send),
+            args=self._uvicorn_args(impl, host, port),
             daemon=True,
         )
         self.serve_thread.start()
@@ -292,16 +367,25 @@ class _WorkerSession:
             tools = decode_tools(list(message.get("tools") or []))
             if isinstance(impl, MCPServerImpl):
                 impl.register_tools(tools)
-            self.send(make_message("ACK", correlating="UPDATE_TOOLS"))
+            self.send(
+                make_message(
+                    "ACK",
+                    execution_id=get_execution_id(),
+                    correlating="UPDATE_TOOLS",
+                )
+            )
         except Exception as exc:
             err_name = type(exc).__name__
             logger.error(
-                "mcp_worker_update_tools_failed error=%s",
+                "mcp_worker_update_tools_failed instance_id=%s execution_id=%s error=%s",
+                _instance_id_label(self.instance_id),
+                execution_id_or_dash(),
                 err_name,
             )
             self.send(
                 make_message(
                     "WORKER_ERROR",
+                    execution_id=get_execution_id(),
                     message=f"update_tools failed: {err_name}",
                 )
             )
@@ -313,17 +397,27 @@ class _WorkerSession:
             return True
         store.update(*_snapshot_fields(message))
         logger.debug(
-            "mcp_worker_variables_updated variable_count=%d hidden_count=%d",
+            "mcp_worker_variables_updated variable_count=%d hidden_count=%d "
+            "instance_id=%s execution_id=%s",
             len(store.variables),
             len(store.hidden_keys),
+            _instance_id_label(self.instance_id),
+            execution_id_or_dash(),
         )
-        self.send(make_message("ACK", correlating="UPDATE_VARIABLES"))
+        self.send(
+            make_message(
+                "ACK",
+                execution_id=get_execution_id(),
+                correlating="UPDATE_VARIABLES",
+            )
+        )
         return True
 
     def _handle_heartbeat(self, message: dict[str, Any]) -> bool:
         self.send(
             make_message(
                 "HEARTBEAT_PONG",
+                execution_id=get_execution_id(),
                 nonce=message.get("nonce"),
             )
         )
@@ -338,7 +432,7 @@ class _WorkerSession:
             server.should_exit = True
         if self.serve_thread is not None:
             self.serve_thread.join(timeout=1.5)
-        self.send(make_message("EXITED"))
+        self.send(make_message("EXITED", execution_id=get_execution_id()))
         return False
 
     def _handle_debug_abort(self, message: dict[str, Any]) -> bool:
@@ -392,13 +486,17 @@ def _build_impl(
         on_append=lambda entry: send(
             make_message(
                 "ACTIVITY_RECORDED",
+                execution_id=get_execution_id(),
                 entry=encode_activity_entry(entry),
             )
         )
     )
     logger.debug(
-        "mcp_worker_template_service_initialized server_type=%s",
+        "mcp_worker_template_service_initialized server_type=%s "
+        "instance_id=%s execution_id=%s",
         "proxy" if implementation is MCPProxyServerImpl else "local",
+        _instance_id_label(message.get("instance_id")),
+        execution_id_or_dash(),
     )
     return implementation(
         name=str(message.get("name") or "pypost-mcp-worker"),

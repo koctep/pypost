@@ -68,8 +68,9 @@ in `pypost/core/execution_context.py`).
 
 This section defines the shared execution-identifier helper and cross-boundary propagation contract
 introduced in `PYPOST-1742`, along with the GUI HTTP send-chain runtime instrumentation landed in
-`PYPOST-1743`. Runtime instrumentation and `## Domain Event Catalog` row updates for the remaining
-operational chains land separately in `PYPOST-1744`–`PYPOST-1746`.
+`PYPOST-1743` and the process-mode MCP worker IPC/supervisor chain landed in `PYPOST-1744`. Runtime
+instrumentation and `## Domain Event Catalog` row updates for the remaining operational chains land
+separately in `PYPOST-1745` and `PYPOST-1746`.
 
 ### Canonical field and token format
 
@@ -143,7 +144,7 @@ below defines the contract and tracks per-chain runtime instrumentation:
 | Operation start | Minting entry point | Downstream chain | Runtime instrumentation |
 | --- | --- | --- | --- |
 | **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` → `TabsPresenterWorkerHandlers` | `PYPOST-1743` (implemented) |
-| **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` |
+| **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` (implemented) |
 | **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` |
 | **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` |
 
@@ -213,6 +214,77 @@ and `core/http_client.py`) crosses two Qt thread boundaries without changing
   `execution_id` in `PYPOST-1743`. Enriching those failure, timeout, and cancellation events belongs
   to `PYPOST-1669` (`TD-12`), which reuses the active `execution_context` bound in
   `RequestWorker.run()` and `tab._execution_id`.
+
+### MCP worker IPC and supervisor chain (PYPOST-1744)
+
+Process-mode MCP workers run in headless `spawn` subprocesses that share neither memory nor
+`contextvars` with the parent application. `PYPOST-1744` propagates `execution_id` and
+`instance_id` bidirectionally across the IPC pipe without bumping `MSG_V` or importing `PySide6`:
+
+1. **Additive optional `execution_id` on `MSG_V = 1` envelopes (`pypost/core/mcp_worker_ipc.py`)**:
+   - Keeps `MSG_V = 1` and `SUPPORTED_MSG_VERSIONS = frozenset({1})`.
+   - `make_message(msg_type, *, execution_id: str | None = None, **payload)` attaches
+     `"execution_id"` (`EXECUTION_ID_FIELD`) only when `execution_id` is a non-blank string
+     (stripped). When `None` or whitespace-only, the key is omitted completely so legacy envelopes
+     and characterization assertions remain unchanged.
+   - `message_execution_id(message)` extracts and strips a non-empty string `"execution_id"` from a
+     decoded IPC envelope, returning `None` when absent, non-`str`, or blank.
+2. **Supervisor minting, IPC propagation, and monitor-loop correlation (`pypost/core/mcp_process_supervisor.py`)**:
+   - `_WorkerRecord.execution_id: str | None = None` tracks the active worker generation's 16-hex
+     identifier.
+   - **Generation minting**: `spawn_worker` mints a fresh 16-hex token via `new_execution_id()`
+     before `process.start()`; `_spawn_restart_process` mints a distinct fresh token inside its
+     `else:` branch **after** `process.start()` succeeds, so a failed restart spawn preserves the
+     prior `record.execution_id` (and preserves exact unbound error strings when `None`).
+   - **Outbound IPC envelopes**: `START` (both initial spawn and restart) carries both `instance_id`
+     and `execution_id`; runtime `UPDATE_TOOLS` and `UPDATE_VARIABLES` carry
+     `get_execution_id() or new_execution_id()`; `HEARTBEAT` and `STOP` carry `record.execution_id`.
+   - **Inbound IPC demux (`_apply_ipc_message`)**: resolves `msg_eid = message_execution_id(message)`
+     falling back to `record.execution_id`, emits `execution_id=%s` (`execution_id_or_dash`) on
+     `mcp_worker_started`, `mcp_worker_start_failed`, `mcp_worker_ipc_ack`, `mcp_worker_ipc_error`,
+     `mcp_worker_heartbeat_pong`, and `mcp_worker_heartbeat_pong_mismatch`, and wraps `on_activity`
+     for `ACTIVITY_RECORDED` in `with optional_execution_context(msg_eid or record_eid):` (also
+     correlating `mcp_worker_activity_decode_failed` and `mcp_worker_activity_callback_failed`).
+   - **Monitor-loop and stop/restart helpers**: use `execution_id_suffix(record.execution_id)`
+     (`+0 CC / +0 ND` across complexity-capped monitor helpers), appending `" execution_id=<eid>"`
+     when bound and `""` when `record.execution_id is None` to preserve exact-string
+     characterization assertions. The two deferred `exit_slot.log` templates in
+     `_handle_heartbeat_timeout` (`mcp_worker_restart_scheduled` with `reason=heartbeat_timeout`)
+     and `_fail_heartbeat_timeout` (`mcp_worker_restart_exhausted`) append
+     `execution_id_suffix(record.execution_id).replace("%", "%%")` to the format string so the final
+     `%s` stays `exitcode` for frozen `_reap_condemned`.
+3. **Headless worker dispatch, uvicorn thread, and log sites (`pypost/core/mcp_worker_process.py`)**:
+   - `_WorkerSession` stores `self.instance_id` and `self.execution_id` from `START` via
+     `_record_start_identity` and dispatches every version-validated IPC handler through
+     `_dispatch_with_context`, which wraps execution in
+     `with optional_execution_context(message_execution_id(message) or self.execution_id):` with
+     guaranteed `ContextVar` reset in `finally`.
+   - Worker replies (`ACK`, `WORKER_ERROR`, `HEARTBEAT_PONG`, `EXITED`, and `ACTIVITY_RECORDED`)
+     forward `execution_id=get_execution_id()`; pre-loop/fatal `START_FAILED` and `WORKER_ERROR`
+     forward `self.execution_id`.
+   - `_uvicorn_args` returns the legacy 5-tuple `(impl, host, port, stop_flag, send)` when both
+     `self.instance_id` and `self.execution_id` are `None` (preserving strict 5-parameter test
+     hooks), and returns the 7-tuple `(..., self.instance_id, self.execution_id)` once either is
+     bound.
+   - `_run_uvicorn` accepts optional trailing `instance_id: str | None = None, execution_id: str | None = None`,
+     binds `with optional_execution_context(execution_id):` on the serving thread, forwards
+     `execution_id=execution_id` on `STARTED` / `START_FAILED`, and emits Epic AC-3
+     `mcp_worker_start_failed instance_id=%s execution_id=%s` on non-`OSError` startup exceptions.
+   - **4 updated worker log sites** emit both `instance_id` (`_instance_id_label`, `"-"` when
+     unbound) and `execution_id` (`execution_id_or_dash`, `"-"` when unbound):
+     - Epic AC-3 `ERROR` events: `mcp_worker_start_failed` (`_run_uvicorn`) and
+       `mcp_worker_update_tools_failed` (`_WorkerSession._handle_update_tools`, logs exception
+       class name only).
+     - `DEBUG` events: `mcp_worker_variables_updated` (scalar `variable_count` and `hidden_count`
+       only — never variable names or secret values) and `mcp_worker_template_service_initialized`
+       (`server_type=local|proxy`).
+   - **4 pinned worker log sites left unchanged**: `mcp_worker_fatal` (`worker_main`), pre-trust
+     `mcp_worker_ipc_version_rejected` (`_reject_version`), and both
+     `mcp_worker_debug_opcode_rejected` sites (`_handle_debug_abort`, `_handle_debug_hang`).
+   - **Downstream `PYPOST-1746` boundary**: per-tool-call `execution_id` minting in
+     `MCPServerImpl` and `mcp_activity_recorded` enrichment belong to `PYPOST-1746` and reuse the
+     `ACTIVITY_RECORDED` envelope forwarding and supervisor `optional_execution_context` binding
+     landed here.
 
 ### Cross-boundary propagation rules
 
@@ -590,6 +662,59 @@ the block, so the line never reaches the `--log-file` sink the CI guardrail read
 
 See [mcp_integration.md](mcp_integration.md) for operator workflow and
 [mcp_server_registry.md](mcp_server_registry.md) for the registry's own events.
+
+#### MCP process-mode supervisor and worker (PYPOST-1744)
+
+Process-mode MCP workers run in isolated subprocesses managed by `McpProcessSupervisor`
+(`pypost/core/mcp_process_supervisor.py`) and executed by `_WorkerSession` / `_run_uvicorn`
+(`pypost/core/mcp_worker_process.py`). See
+[MCP worker IPC and supervisor chain (PYPOST-1744)](#mcp-worker-ipc-and-supervisor-chain-pypost-1744)
+for IPC envelope and generation-minting rules.
+
+| Event | Level | Key fields | Module |
+| --- | --- | --- | --- |
+| `mcp_worker_spawned` | INFO | `instance_id`, `pid`, `host`, `port`, `tool_count`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_started` | INFO | `instance_id`, `pid`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_start_failed` | ERROR | `instance_id`, `pid`, `error`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_update_tools_sent` | DEBUG | `instance_id`, `tool_count`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_update_tools_send_failed` | WARNING | `instance_id`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_update_variables_send_failed` | WARNING | `instance_id`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_ipc_ack` | DEBUG | `instance_id`, `pid`, `correlating`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_ipc_error` | ERROR | `instance_id`, `pid`, `message`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_activity_decode_failed` | WARNING | `instance_id`, `error`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_activity_callback_failed` | ERROR/exception | `instance_id`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_heartbeat_pong` | DEBUG | `instance_id`, `pid`, `latency_s`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_heartbeat_pong_mismatch` | WARNING | `instance_id`, `expected`, `got`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_heartbeat_timeout` | ERROR | `instance_id`, `pid`, `timeout_s`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_memory_warning` | WARNING | `instance_id`, `pid`, `rss_mb`, `soft_limit_mb`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_memory_exceeded` | ERROR | `instance_id`, `pid`, `rss_mb`, `hard_limit_mb`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_unexpected_exit` | ERROR | `instance_id`, `pid`, `exitcode`, `prior_state`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_counter_reset` | INFO | `instance_id`, `pid`, `uptime_s`, `previous_retry_count`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_scheduled` | INFO | `instance_id`, `attempt`, `max_retries`, `delay_s`, `exitcode` (+ `reason=heartbeat_timeout`), optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_exhausted` | ERROR | `instance_id`, `attempts`, `max_retries`, `exitcode`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_admission_rejected` | ERROR | `instance_id`, `reason`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_process_start_failed` | ERROR | `instance_id`, `error`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_restart_start_send_failed` | ERROR | `instance_id`, `error`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_restarted` | INFO | `instance_id`, `pid`, `attempt`, `max_retries`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_restart_cancelled` | INFO | `instance_id`, `attempt`, `reason` (`operator_stop\|supervisor_shutdown`), optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_stop_requested` | INFO | `instance_id`, `pid`, `budget_s`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_terminate` | WARNING | `instance_id`, `pid`, `signal=SIGTERM`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_kill` | WARNING | `instance_id`, `pid`, `signal=SIGKILL`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_stop_finished` | INFO | `instance_id`, `pid`, `alive`, `exitcode`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
+| `mcp_worker_start_failed` | ERROR/exception | `instance_id`, `execution_id` | `mcp_worker_process` |
+| `mcp_worker_update_tools_failed` | ERROR | `instance_id`, `execution_id`, `error` | `mcp_worker_process` |
+| `mcp_worker_variables_updated` | DEBUG | `variable_count`, `hidden_count`, `instance_id`, `execution_id` | `mcp_worker_process` |
+| `mcp_worker_template_service_initialized` | DEBUG | `server_type` (`local\|proxy`), `instance_id`, `execution_id` | `mcp_worker_process` |
+
+Supervisor rows marked `optional execution_id (execution_id_suffix)` append `execution_id=<eid>`
+whenever `record.execution_id` is bound and omit the suffix when `None` (preserving exact-string
+monitor-loop characterization tests and complexity caps). All four `mcp_worker_process` rows emit
+opaque `instance_id` and `execution_id` (`-` when unbound) and never log variable names, hidden
+keys, secret values, or tool argument payloads. The four pinned worker log sites
+(`mcp_worker_fatal`, `mcp_worker_ipc_version_rejected`, and both
+`mcp_worker_debug_opcode_rejected` sites) as well as pre-mint / callback-fault / frozen
+`_reap_condemned` supervisor log sites remain intentionally unchanged. Per-tool-call correlation
+and `mcp_activity_recorded` remain owned by `PYPOST-1746`.
 
 ### Metrics server
 

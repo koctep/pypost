@@ -12,12 +12,20 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, TypeVar
 
+from pypost.core.execution_context import (
+    execution_id_or_dash,
+    execution_id_suffix,
+    get_execution_id,
+    new_execution_id,
+    optional_execution_context,
+)
 from pypost.core.mcp_activity_log import McpActivityEntry
 from pypost.core.mcp_worker_ipc import (
     McpProtocolVersionError,
     decode_activity_entry,
     encode_tools,
     make_message,
+    message_execution_id,
     validate_message_version,
 )
 from pypost.core.mcp_worker_process import worker_main
@@ -108,6 +116,7 @@ class _WorkerRecord:
     # Cleared while a kill decided under the lock is still running after its release;
     # state readers wait for it, so they never see the decision before the reap (PYPOST-1647).
     reaped: threading.Event = field(default_factory=_set_event)
+    execution_id: str | None = None
 
 
 def _escalate_kill(process: Any) -> None:
@@ -362,6 +371,7 @@ class McpProcessSupervisor:
                     f"MCP worker already running for instance {instance_id}"
                 )
             self._check_admission(instance_id, is_restart=False)
+            exec_id = new_execution_id()
             parent_conn, child_conn = self._ctx.Pipe(duplex=True)
             process = self._ctx.Process(
                 target=worker_main,
@@ -374,17 +384,19 @@ class McpProcessSupervisor:
                 process=process,
                 parent_conn=parent_conn,
                 spec=spec,
+                execution_id=exec_id,
             )
             self._workers[instance_id] = record
             process.start()
             logger.info(
                 "mcp_worker_spawned instance_id=%s pid=%s host=%s port=%d "
-                "tool_count=%d",
+                "tool_count=%d execution_id=%s",
                 instance_id,
                 process.pid,
                 host,
                 port,
                 len(tools),
+                exec_id,
             )
             # Parent owns parent_conn; close child's end in parent after start.
             try:
@@ -395,6 +407,8 @@ class McpProcessSupervisor:
 
         start_msg = make_message(
             "START",
+            execution_id=exec_id,
+            instance_id=instance_id,
             host=host,
             port=port,
             name=name or instance_id,
@@ -431,19 +445,28 @@ class McpProcessSupervisor:
             ):
                 return False
             conn = record.parent_conn
+        exec_id = get_execution_id() or new_execution_id()
         try:
-            payload = make_message("UPDATE_TOOLS", tools=encode_tools(tools))
+            payload = make_message(
+                "UPDATE_TOOLS",
+                execution_id=exec_id,
+                tools=encode_tools(tools),
+            )
             conn.send(payload)
             logger.debug(
-                "mcp_worker_update_tools_sent instance_id=%s tool_count=%d",
+                "mcp_worker_update_tools_sent instance_id=%s tool_count=%d "
+                "execution_id=%s",
                 instance_id,
                 len(tools),
+                exec_id,
             )
             return True
         except (BrokenPipeError, OSError, EOFError, ValueError, TypeError):
             logger.warning(
-                "mcp_worker_update_tools_send_failed instance_id=%s",
+                "mcp_worker_update_tools_send_failed instance_id=%s "
+                "execution_id=%s",
                 instance_id,
+                exec_id,
             )
             return False
 
@@ -469,10 +492,12 @@ class McpProcessSupervisor:
             ):
                 return
             conn = record.parent_conn
+        exec_id = get_execution_id() or new_execution_id()
         try:
             conn.send(
                 make_message(
                     "UPDATE_VARIABLES",
+                    execution_id=exec_id,
                     variables=dict(variables),
                     hidden_keys=list(hidden_keys),
                     overridable_keys=list(overridable_keys),
@@ -480,8 +505,10 @@ class McpProcessSupervisor:
             )
         except (BrokenPipeError, OSError, EOFError):
             logger.warning(
-                "mcp_worker_update_variables_send_failed instance_id=%s",
+                "mcp_worker_update_variables_send_failed instance_id=%s "
+                "execution_id=%s",
                 instance_id,
+                exec_id,
             )
 
     def send_debug_opcode(self, instance_id: str, opcode: str) -> None:
@@ -545,14 +572,16 @@ class McpProcessSupervisor:
             record = self._workers.get(instance_id)
             if record is None:
                 return True
+            exec_id = record.execution_id
             record.cancel_event.set()
             record.next_retry_deadline = None
             if record.restarting:
                 logger.info(
                     "mcp_worker_restart_cancelled instance_id=%s attempt=%d "
-                    "reason=operator_stop",
+                    "reason=operator_stop%s",
                     instance_id,
                     record.retry_count,
+                    execution_id_suffix(exec_id),
                 )
                 record.restarting = False
             process = record.process
@@ -560,13 +589,14 @@ class McpProcessSupervisor:
 
         if process is not None and process.is_alive():
             logger.info(
-                "mcp_worker_stop_requested instance_id=%s pid=%s budget_s=%.3f",
+                "mcp_worker_stop_requested instance_id=%s pid=%s budget_s=%.3f%s",
                 instance_id,
                 process.pid,
                 budget,
+                execution_id_suffix(exec_id),
             )
             try:
-                parent_conn.send(make_message("STOP"))
+                parent_conn.send(make_message("STOP", execution_id=exec_id))
             except (BrokenPipeError, OSError, EOFError):
                 pass
 
@@ -575,9 +605,10 @@ class McpProcessSupervisor:
 
             if process.is_alive():
                 logger.warning(
-                    "mcp_worker_terminate instance_id=%s pid=%s signal=SIGTERM",
+                    "mcp_worker_terminate instance_id=%s pid=%s signal=SIGTERM%s",
                     instance_id,
                     process.pid,
+                    execution_id_suffix(exec_id),
                 )
                 try:
                     process.terminate()
@@ -588,9 +619,10 @@ class McpProcessSupervisor:
 
             if process.is_alive():
                 logger.warning(
-                    "mcp_worker_kill instance_id=%s pid=%s signal=SIGKILL",
+                    "mcp_worker_kill instance_id=%s pid=%s signal=SIGKILL%s",
                     instance_id,
                     process.pid,
+                    execution_id_suffix(exec_id),
                 )
                 try:
                     process.kill()
@@ -602,11 +634,12 @@ class McpProcessSupervisor:
         stopped_cleanly = process is None or not process.is_alive()
         logger.info(
             "mcp_worker_stop_finished instance_id=%s pid=%s alive=%s "
-            "exitcode=%s",
+            "exitcode=%s%s",
             instance_id,
             process.pid if process is not None else None,
             process.is_alive() if process is not None else False,
             process.exitcode if process is not None else None,
+            execution_id_suffix(exec_id),
         )
 
         with self._lock:
@@ -633,9 +666,10 @@ class McpProcessSupervisor:
                 if record.restarting:
                     logger.info(
                         "mcp_worker_restart_cancelled instance_id=%s "
-                        "attempt=%d reason=supervisor_shutdown",
+                        "attempt=%d reason=supervisor_shutdown%s",
                         record.instance_id,
                         record.retry_count,
+                        execution_id_suffix(record.execution_id),
                     )
                     record.restarting = False
         ids = list(self._workers.keys())
@@ -765,45 +799,56 @@ class McpProcessSupervisor:
                     )
                     record.started_event.set()
             return
+        msg_eid = message_execution_id(message)
         msg_type = message.get("type")
         if msg_type == "ACTIVITY_RECORDED":
             with self._lock:
-                has_worker = instance_id in self._workers
+                record = self._workers.get(instance_id)
+                has_worker = record is not None
+                record_eid = record.execution_id if record is not None else None
                 on_activity = self._on_activity
             if not has_worker or on_activity is None:
                 return
             raw_entry = message.get("entry")
             if not isinstance(raw_entry, dict):
                 return
+            activity_eid = msg_eid or record_eid
             try:
                 entry = decode_activity_entry(raw_entry)
             except Exception as exc:
                 logger.warning(
-                    "mcp_worker_activity_decode_failed instance_id=%s error=%s",
+                    "mcp_worker_activity_decode_failed instance_id=%s "
+                    "error=%s execution_id=%s",
                     instance_id,
                     type(exc).__name__,
+                    execution_id_or_dash(activity_eid),
                 )
                 return
             try:
-                on_activity(instance_id, entry)
+                with optional_execution_context(activity_eid):
+                    on_activity(instance_id, entry)
             except Exception:
                 logger.exception(
-                    "mcp_worker_activity_callback_failed instance_id=%s",
+                    "mcp_worker_activity_callback_failed instance_id=%s "
+                    "execution_id=%s",
                     instance_id,
+                    execution_id_or_dash(activity_eid),
                 )
             return
         with self._lock:
             record = self._workers.get(instance_id)
             if record is None:
                 return
+            resolved_eid = msg_eid or record.execution_id
             if msg_type == "STARTED":
                 record.state = "running"
                 record.started_at = time.monotonic()
                 record.started_event.set()
                 logger.info(
-                    "mcp_worker_started instance_id=%s pid=%s",
+                    "mcp_worker_started instance_id=%s pid=%s execution_id=%s",
                     instance_id,
                     record.process.pid,
+                    execution_id_or_dash(resolved_eid),
                 )
             elif msg_type == "START_FAILED":
                 record.state = "failed"
@@ -812,24 +857,30 @@ class McpProcessSupervisor:
                 )
                 record.started_event.set()
                 logger.error(
-                    "mcp_worker_start_failed instance_id=%s pid=%s error=%s",
+                    "mcp_worker_start_failed instance_id=%s pid=%s error=%s "
+                    "execution_id=%s",
                     instance_id,
                     record.process.pid,
                     record.last_error,
+                    execution_id_or_dash(resolved_eid),
                 )
             elif msg_type == "ACK":
                 logger.debug(
-                    "mcp_worker_ipc_ack instance_id=%s pid=%s correlating=%s",
+                    "mcp_worker_ipc_ack instance_id=%s pid=%s correlating=%s "
+                    "execution_id=%s",
                     instance_id,
                     record.process.pid,
                     message.get("correlating"),
+                    execution_id_or_dash(resolved_eid),
                 )
             elif msg_type == "WORKER_ERROR":
                 logger.error(
-                    "mcp_worker_ipc_error instance_id=%s pid=%s message=%s",
+                    "mcp_worker_ipc_error instance_id=%s pid=%s message=%s "
+                    "execution_id=%s",
                     instance_id,
                     record.process.pid,
                     message.get("message"),
+                    execution_id_or_dash(resolved_eid),
                 )
             elif msg_type == "HEARTBEAT_PONG":
                 received_nonce = message.get("nonce")
@@ -847,17 +898,21 @@ class McpProcessSupervisor:
                     record.pending_heartbeat_sent_at = 0.0
                     record.last_heartbeat_pong_at = now_ts
                     logger.debug(
-                        "mcp_worker_heartbeat_pong instance_id=%s pid=%s latency_s=%.4f",
+                        "mcp_worker_heartbeat_pong instance_id=%s pid=%s "
+                        "latency_s=%.4f execution_id=%s",
                         instance_id,
                         record.process.pid if record.process else None,
                         latency_s,
+                        execution_id_or_dash(resolved_eid),
                     )
                 else:
                     logger.warning(
-                        "mcp_worker_heartbeat_pong_mismatch instance_id=%s expected=%s got=%s",
+                        "mcp_worker_heartbeat_pong_mismatch instance_id=%s "
+                        "expected=%s got=%s execution_id=%s",
                         instance_id,
                         record.pending_heartbeat_nonce,
                         received_nonce,
+                        execution_id_or_dash(resolved_eid),
                     )
 
     def _monitor_loop(self) -> None:
@@ -905,11 +960,12 @@ class McpProcessSupervisor:
         pid = record.process.pid if record.process else None
         logger.info(
             "mcp_worker_restart_counter_reset instance_id=%s "
-            "pid=%s uptime_s=%.2f previous_retry_count=%d",
+            "pid=%s uptime_s=%.2f previous_retry_count=%d%s",
             instance_id,
             pid,
             uptime_s,
             prev_count,
+            execution_id_suffix(record.execution_id),
         )
 
     def _queue_due_restart(self, record: _WorkerRecord, tick: _MonitorTick) -> None:
@@ -944,10 +1000,11 @@ class McpProcessSupervisor:
             record.started_event.set()
             logger.error(
                 "mcp_worker_unexpected_exit instance_id=%s "
-                "pid=%s exitcode=%s prior_state=starting",
+                "pid=%s exitcode=%s prior_state=starting%s",
                 instance_id,
                 record.process.pid,
                 exitcode,
+                execution_id_suffix(record.execution_id),
             )
         elif record.state == "running":
             # Crashed from running state
@@ -972,12 +1029,13 @@ class McpProcessSupervisor:
         logger.info(
             "mcp_worker_restart_scheduled "
             "instance_id=%s attempt=%d max_retries=%d "
-            "delay_s=%.2f exitcode=%s",
+            "delay_s=%.2f exitcode=%s%s",
             instance_id,
             record.retry_count,
             self._restart_policy.max_retries,
             delay_s,
             exitcode,
+            execution_id_suffix(record.execution_id),
         )
         tick.restarting_events.append(
             (
@@ -1007,20 +1065,22 @@ class McpProcessSupervisor:
             logger.error(
                 "mcp_worker_restart_exhausted "
                 "instance_id=%s attempts=%d "
-                "max_retries=%d exitcode=%s",
+                "max_retries=%d exitcode=%s%s",
                 instance_id,
                 record.retry_count,
                 self._restart_policy.max_retries,
                 exitcode,
+                execution_id_suffix(record.execution_id),
             )
         else:
             logger.error(
                 "mcp_worker_unexpected_exit "
                 "instance_id=%s pid=%s exitcode=%s "
-                "prior_state=running",
+                "prior_state=running%s",
                 instance_id,
                 record.process.pid,
                 exitcode,
+                execution_id_suffix(record.execution_id),
             )
         tick.unexpected.append((instance_id, exit_slot))
         tick.readers_to_stop.append(record)
@@ -1082,11 +1142,12 @@ class McpProcessSupervisor:
             if not record.soft_limit_warned:
                 logger.warning(
                     "mcp_worker_memory_warning instance_id=%s pid=%d "
-                    "rss_mb=%.1f soft_limit_mb=%.1f",
+                    "rss_mb=%.1f soft_limit_mb=%.1f%s",
                     instance_id,
                     pid,
                     rss,
                     self._resource_limits.soft_memory_limit_mb,
+                    execution_id_suffix(record.execution_id),
                 )
                 record.soft_limit_warned = True
         elif (
@@ -1111,11 +1172,12 @@ class McpProcessSupervisor:
             return
         logger.error(
             "mcp_worker_memory_exceeded instance_id=%s pid=%d "
-            "rss_mb=%.1f hard_limit_mb=%.1f",
+            "rss_mb=%.1f hard_limit_mb=%.1f%s",
             instance_id,
             pid,
             rss,
             self._resource_limits.hard_memory_limit_mb,
+            execution_id_suffix(record.execution_id),
         )
         record.state = "failed"
         record.last_error = "memory_limit_exceeded"
@@ -1154,10 +1216,11 @@ class McpProcessSupervisor:
         """Check 5, timeout: condemn the process, then schedule a restart or fail."""
         logger.error(
             "mcp_worker_heartbeat_timeout instance_id=%s pid=%s "
-            "timeout_s=%.2f",
+            "timeout_s=%.2f%s",
             instance_id,
             record.process.pid,
             self._heartbeat_policy.timeout_s,
+            execution_id_suffix(record.execution_id),
         )
         exit_slot = tick.condemned.add(record.process, record.reaped)
         record.pending_heartbeat_nonce = None
@@ -1173,7 +1236,8 @@ class McpProcessSupervisor:
                 logging.INFO,
                 "mcp_worker_restart_scheduled instance_id=%s attempt=%d "
                 "max_retries=%d delay_s=%.2f exitcode=%s "
-                "reason=heartbeat_timeout",
+                "reason=heartbeat_timeout"
+                + execution_id_suffix(record.execution_id).replace("%", "%%"),
                 (
                     instance_id,
                     record.retry_count,
@@ -1212,7 +1276,8 @@ class McpProcessSupervisor:
             exit_slot.log = (
                 logging.ERROR,
                 "mcp_worker_restart_exhausted instance_id=%s "
-                "attempts=%d max_retries=%d exitcode=%s",
+                "attempts=%d max_retries=%d exitcode=%s"
+                + execution_id_suffix(record.execution_id).replace("%", "%%"),
                 (
                     instance_id,
                     record.retry_count,
@@ -1232,7 +1297,13 @@ class McpProcessSupervisor:
         record.pending_heartbeat_sent_at = now
         record.last_heartbeat_sent_at = now
         try:
-            record.parent_conn.send(make_message("HEARTBEAT", nonce=nonce))
+            record.parent_conn.send(
+                make_message(
+                    "HEARTBEAT",
+                    execution_id=record.execution_id,
+                    nonce=nonce,
+                )
+            )
         except (BrokenPipeError, OSError, EOFError, ValueError):
             pass
 
@@ -1295,9 +1366,11 @@ class McpProcessSupervisor:
             self._check_admission(instance_id, is_restart=True)
         except McpAdmissionError as err:
             logger.error(
-                "mcp_worker_restart_admission_rejected instance_id=%s reason=%s",
+                "mcp_worker_restart_admission_rejected instance_id=%s "
+                "reason=%s%s",
                 instance_id,
                 err,
+                execution_id_suffix(record.execution_id),
             )
             with self._lock:
                 record.state = "failed"
@@ -1316,8 +1389,11 @@ class McpProcessSupervisor:
         if not self._spawn_restart_process(record, spec):
             return
 
+        restart_eid = record.execution_id
         start_msg = make_message(
             "START",
+            execution_id=restart_eid,
+            instance_id=instance_id,
             host=spec.host,
             port=spec.port,
             name=spec.name or instance_id,
@@ -1335,9 +1411,11 @@ class McpProcessSupervisor:
             self._send(instance_id, start_msg)
         except Exception as exc:
             logger.error(
-                "mcp_worker_restart_start_send_failed instance_id=%s error=%s",
+                "mcp_worker_restart_start_send_failed instance_id=%s error=%s "
+                "execution_id=%s",
                 instance_id,
                 exc,
+                execution_id_or_dash(restart_eid),
             )
             self._handle_restart_failure(record, str(exc), None)
             return
@@ -1381,13 +1459,15 @@ class McpProcessSupervisor:
                 record.pending_heartbeat_sent_at = 0.0
                 pid = record.process.pid
                 attempt = record.retry_count
+                restarted_eid = record.execution_id
             logger.info(
                 "mcp_worker_restarted instance_id=%s pid=%s attempt=%d "
-                "max_retries=%d",
+                "max_retries=%d execution_id=%s",
                 instance_id,
                 pid,
                 attempt,
                 self._restart_policy.max_retries,
+                execution_id_or_dash(restarted_eid),
             )
             if self._on_worker_restarted is not None:
                 try:
@@ -1429,20 +1509,25 @@ class McpProcessSupervisor:
                 process.start()
             except Exception as exc:
                 logger.error(
-                    "mcp_worker_restart_process_start_failed instance_id=%s error=%s",
+                    "mcp_worker_restart_process_start_failed instance_id=%s "
+                    "error=%s%s",
                     instance_id,
                     exc,
+                    execution_id_suffix(record.execution_id),
                 )
                 start_error = str(exc)
             else:
+                restart_eid = new_execution_id()
+                record.execution_id = restart_eid
                 logger.info(
                     "mcp_worker_spawned instance_id=%s pid=%s host=%s port=%d "
-                    "tool_count=%d",
+                    "tool_count=%d execution_id=%s",
                     instance_id,
                     process.pid,
                     spec.host,
                     spec.port,
                     len(spec.tools),
+                    restart_eid,
                 )
                 try:
                     child_conn.close()
@@ -1473,12 +1558,13 @@ class McpProcessSupervisor:
                 record.started_event.clear()
                 logger.info(
                     "mcp_worker_restart_scheduled instance_id=%s attempt=%d "
-                    "max_retries=%d delay_s=%.2f exitcode=%s",
+                    "max_retries=%d delay_s=%.2f exitcode=%s%s",
                     instance_id,
                     record.retry_count,
                     self._restart_policy.max_retries,
                     delay_s,
                     exitcode,
+                    execution_id_suffix(record.execution_id),
                 )
                 scheduled = (record.retry_count, delay_s)
             else:
@@ -1487,11 +1573,12 @@ class McpProcessSupervisor:
                 record.last_error = fail_reason
                 logger.error(
                     "mcp_worker_restart_exhausted instance_id=%s attempts=%d "
-                    "max_retries=%d exitcode=%s",
+                    "max_retries=%d exitcode=%s%s",
                     instance_id,
                     record.retry_count,
                     self._restart_policy.max_retries,
                     exitcode,
+                    execution_id_suffix(record.execution_id),
                 )
                 exhausted = True
 
