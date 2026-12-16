@@ -67,8 +67,9 @@ using a single canonical `key=value` field: `execution_id` (`EXECUTION_ID_FIELD 
 in `pypost/core/execution_context.py`).
 
 This section defines the shared execution-identifier helper and cross-boundary propagation contract
-introduced in `PYPOST-1742`. Per-chain runtime instrumentation and `## Domain Event Catalog` row
-updates land separately in `PYPOST-1743`–`PYPOST-1746`.
+introduced in `PYPOST-1742`, along with the GUI HTTP send-chain runtime instrumentation landed in
+`PYPOST-1743`. Runtime instrumentation and `## Domain Event Catalog` row updates for the remaining
+operational chains land separately in `PYPOST-1744`–`PYPOST-1746`.
 
 ### Canonical field and token format
 
@@ -137,14 +138,81 @@ All 8 public symbols in `__all__`:
 ### Operation starts
 
 Every end-to-end operation mints a fresh `execution_id` at one of four operation starts. The table
-below defines the contract; per-chain runtime instrumentation lands in the listed follow-up issues:
+below defines the contract and tracks per-chain runtime instrumentation:
 
 | Operation start | Minting entry point | Downstream chain | Runtime instrumentation |
 | --- | --- | --- | --- |
-| **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` | `PYPOST-1743` |
+| **GUI HTTP send** | `pypost/ui/presenters/tabs_presenter.py` | `TabsPresenter` → `RequestWorker` → `RequestService` → `HTTPClient` → `TabsPresenterWorkerHandlers` | `PYPOST-1743` (implemented) |
 | **MCP worker start** | `pypost/core/mcp_process_supervisor.py` | `McpProcessSupervisor` → IPC pipe → `_WorkerSession` / `_run_uvicorn` | `PYPOST-1744` |
 | **Library / Git operation** | `pypost/core/library_manager_service.py` / `pypost/core/git_service.py` | `LibraryManagerService` → `GitLibraryService` → `git` subprocess | `PYPOST-1745` |
 | **MCP tool call** | `pypost/core/mcp_server_impl.py` | `MCPServerImpl` → `RequestService` → `HTTPClient` → `McpActivityLog` | `PYPOST-1746` |
+
+### GUI HTTP send chain (PYPOST-1743)
+
+End-to-end `execution_id` correlation across the five GUI HTTP send-chain modules
+(`tabs_presenter.py`, `tabs_presenter_worker.py`, `core/qt/worker.py`, `core/request_service.py`,
+and `core/http_client.py`) crosses two Qt thread boundaries without changing
+`ExecuteRequestProtocol.execute` or `HTTPClientProtocol.send_request`:
+
+1. **Mint and hand off on the Qt main thread (`TabsPresenter._handle_send_request_locked`)**:
+   - Mints a fresh 16-hex identifier via `new_execution_id()`, logs `request_send_initiated` with
+     `execution_id=<eid>`, stores `sender_tab._execution_id = execution_id`, passes
+     `execution_id=execution_id` to `RequestWorker(...)`, and captures `eid=execution_id` in the
+     `worker.request_finished` and `worker.script_output` Qt signal lambdas.
+   - When the user stops an in-flight request, `_handle_send_request_locked` reads
+     `sender_tab.worker.execution_id` through `coerce_execution_id` (guarding non-`str` values such
+     as bare `MagicMock` workers in unit tests) and emits `request_stop_requested` with
+     `execution_id_or_dash(stop_eid)` before calling `sender_tab.worker.stop()`.
+   - When an already-stopped stale worker is cleared before starting a new send
+     (`_clear_tab_worker(sender_tab, reason="stale", ...)`), `stale_worker_cleared` logs the prior
+     worker's coerced `execution_id` (or `-`) before the new send mints a fresh identifier.
+2. **Bind inside the background `QThread` (`RequestWorker`)**:
+   - `RequestWorker.__init__` accepts optional `execution_id: str | None = None` and resolves
+     `self.execution_id = (execution_id or "").strip() or get_execution_id() or new_execution_id()`.
+   - `RequestWorker.run()` wraps its execution in `with execution_context(self.execution_id):`,
+     guaranteeing `ContextVar` token reset in `finally` on normal exit and unhandled exceptions.
+   - All 4 in-scope worker events (`worker_stop_requested`, `worker_run_started`,
+     `worker_run_completed`, and the `TD-6`-retained `RequestWorker unexpected error: %s`) emit
+     `execution_id=%s` using `self.execution_id`.
+3. **Read transparently in services and transport (`RequestService`, `HTTPClient`)**:
+   - Both modules call `execution_id_or_dash()` directly from the active `ContextVar`, keeping
+     `ExecuteRequestProtocol` and `HTTPClientProtocol` signatures unchanged.
+   - Direct calls outside an active `execution_context` (for example isolated unit tests) cleanly
+     emit `execution_id=-`.
+4. **Correlate UI callbacks (`TabsPresenterWorkerHandlers`)**:
+   - `_on_request_finished` and `_on_script_output` accept optional `execution_id: str | None = None`
+     and resolve the identifier in order: explicit signal argument → `tab.worker.execution_id` (on
+     `_on_request_finished`) → `tab._execution_id` → active `execution_context` → `"-"`.
+   - `coerce_execution_id` (`tabs_presenter_worker.py`) normalizes non-`str` and blank values to
+     `None` so mock workers never leak `<MagicMock ...>` into logs.
+
+#### Formatting contract and `TD-12` boundary (20 in-scope events)
+
+- **19 `execution_id=%s` events** emit `execution_id=<16-hex>` when bound and `execution_id=-` when
+  invoked unbound:
+  - `tabs_presenter`: `request_send_initiated`, `request_stop_requested`.
+  - `tabs_presenter_worker`: `request_finished`, `script_output`, `stale_worker_cleared`.
+  - `core/qt/worker`: `worker_stop_requested`, `worker_run_started`, `worker_run_completed`,
+    `RequestWorker unexpected error: %s` (`TD-6`-retained `ERROR`).
+  - `core/request_service`: `retry_policy_resolved`, `http_attempt`, `retryable_status`,
+    `retry_backoff`, `history_masking_applied`, `history_entry_recorded`.
+  - `core/http_client`: `dot_path_segment_rejected` / `blank_path_segment_rejected` (`TD-6`-retained
+    `ERROR`, single call site), `sse_stream_detected`, `response_body_truncated`, `request_complete`.
+- **1 characterization-preserving exception (`script_output_ignored`, `WARNING`)**: uses
+  `execution_id_suffix(resolved_eid)` so bound GUI sends and active contexts emit
+  `script_output_ignored reason=invalid_error_type type=<type> execution_id=<eid>`, while direct
+  unbound calls omit the suffix (`""`) to preserve exact-message regression tests
+  (`tests/test_tabs_presenter.py`).
+- **Excluded `TD-12` (`PYPOST-1669`) and pre-mint events (17 event names / 21 call sites)**:
+  `request_send_rejected` (pre-mint teardown gate), `request_cancelled`, `request_error`,
+  `script_error`, `worker_run_cancelled`, `retryable_error`, `retry_cancelled_during_backoff`,
+  `retry_loop_invariant_failed`, `history_record_failed`, `retry_exhausted`,
+  `request_execution_failed`, `yaml_to_json_conversion_failed`,
+  `template_integer_conversion_failed`, `http_request_aborted_by_cancellation`,
+  `http_request_timed_out`, `http_connection_failed`, and `http_request_failed` do **not** emit
+  `execution_id` in `PYPOST-1743`. Enriching those failure, timeout, and cancellation events belongs
+  to `PYPOST-1669` (`TD-12`), which reuses the active `execution_context` bound in
+  `RequestWorker.run()` and `tab._execution_id`.
 
 ### Cross-boundary propagation rules
 
@@ -299,37 +367,51 @@ product-dialog companion directly locks DEBUG `ui_wait_timeout` on logger
 
 | Event | Level | Key fields | Module |
 | --- | --- | --- | --- |
-| `request_send_initiated` | INFO | `method`, `url`, `request_id` | `tabs_presenter` |
-| `request_stop_requested` | INFO | `method`, `url` | `tabs_presenter` |
-| `request_finished` | INFO | `method`, `status_code`, `elapsed_time`, `size` | worker |
+| `request_send_initiated` | INFO | `method`, `url`, `request_id`, `execution_id` | `tabs_presenter` |
+| `request_stop_requested` | INFO | `method`, `url`, `execution_id` | `tabs_presenter` |
+| `request_finished` | INFO | `method`, `status_code`, `elapsed_time`, `size`, `execution_id` | `tabs_presenter_worker` |
 | `request_cancelled` | INFO | `category` or `error_msg` | worker |
 | `request_error` | ERROR | `category`, `message`, `detail` | worker |
 | `request_execution_failed` | ERROR | `method`, `url`, `category`, `detail` | `request_service` |
-| `http_attempt` | DEBUG | `method`, `url`, `attempt`, `max_retries` | `request_service` |
-| `retry_policy_resolved` | DEBUG | `method`, `url`, `source`, `max_retries` | `request_service` |
-| `retry_backoff` | DEBUG | `method`, `url`, `attempt`, `wait_seconds` | `request_service` |
+| `http_attempt` | DEBUG | `method`, `url`, `attempt`, `max_retries`, `execution_id` | `request_service` |
+| `retry_policy_resolved` | DEBUG | `method`, `url`, `source`, `max_retries`, `execution_id` | `request_service` |
+| `retry_backoff` | DEBUG | `method`, `url`, `attempt`, `wait_seconds`, `execution_id` | `request_service` |
 | `retry_cancelled_during_backoff` | DEBUG | `method`, `url`, `attempt` | `request_service` |
-| `retryable_status` | WARNING | `method`, `url`, `status`, `attempt`, `max_retries` | `request_service` |
+| `retryable_status` | WARNING | `method`, `url`, `status`, `attempt`, `max_retries`, `execution_id` | `request_service` |
 | `retryable_error` | WARNING | `method`, `url` (template), `category`, `attempt`, `max_retries`, `error` (sanitized) | `request_service` |
 | `retry_exhausted` | WARNING | `method`, `url` (template), `request_name`, `retries`, `error` (sanitized) | `request_service` |
 | `retry_loop_invariant_failed` | ERROR | `method`, `url`, `max_retries` | `request_service` |
-| `request_complete` | DEBUG | `method`, `status`, `elapsed_ms`, `size` | `http_client` |
-| `response_body_truncated` | WARNING | `method`, `url` (sanitized), `max_bytes` | `http_client` |
-| `sse_stream_detected` | DEBUG | `method`, `url` (sanitized), `content_type` | `http_client` |
+| `request_complete` | DEBUG | `method`, `status`, `elapsed_ms`, `size`, `execution_id` | `http_client` |
+| `response_body_truncated` | WARNING | `method`, `url` (sanitized), `max_bytes`, `execution_id` | `http_client` |
+| `sse_stream_detected` | DEBUG | `method`, `url` (sanitized), `content_type`, `execution_id` | `http_client` |
 | `http_connection_failed` | ERROR | `method`, `url` | `http_client` |
 | `http_request_timed_out` | ERROR | `method`, `url` | `http_client` |
 | `http_request_failed` | ERROR | `method`, `url`, `detail` | `http_client` |
 | `yaml_to_json_conversion_failed` | ERROR | `method`, `url`, `detail` | `http_client` |
 | `template_integer_conversion_failed` | ERROR | `method`, `url` (origin-only) | `http_client` |
-| `dot_path_segment_rejected` | ERROR | `method`, `url` (origin-only) | `http_client` |
-| `blank_path_segment_rejected` | ERROR | `method`, `url` (origin-only) | `http_client` |
-| `worker_run_started` | DEBUG | `method`, `url`, `request_id` | `qt/worker` |
-| `worker_run_completed` | DEBUG | `method`, `url`, `stopped` | `qt/worker` |
+| `dot_path_segment_rejected` | ERROR | `method`, `url` (origin-only), `execution_id` | `http_client` |
+| `blank_path_segment_rejected` | ERROR | `method`, `url` (origin-only), `execution_id` | `http_client` |
+| `worker_run_started` | DEBUG | `method`, `url`, `request_id`, `execution_id` | `qt/worker` |
+| `worker_run_completed` | DEBUG | `method`, `url`, `stopped`, `execution_id` | `qt/worker` |
 | `worker_run_cancelled` | DEBUG | `method`, `url` | `qt/worker` |
-| `worker_stop_requested` | DEBUG | `method`, `url` | `qt/worker` |
-| `script_output` | DEBUG | `tab_id`, `line` | worker |
+| `worker_stop_requested` | DEBUG | `method`, `url`, `execution_id` | `qt/worker` |
+| `RequestWorker unexpected error` | ERROR | exception message, `execution_id` (legacy `TD-6`-retained shape) | `qt/worker` |
+| `script_output` | DEBUG | `tab_id`, `line`, `execution_id` | `tabs_presenter_worker` |
+| `script_output_ignored` | WARNING | `reason=invalid_error_type`, `type`, optional `execution_id` (`execution_id_suffix`) | `tabs_presenter_worker` |
 | `script_error` | WARNING | `tab_id`, `error` | worker |
-| `stale_worker_cleared` | DEBUG | `method`, `url` | worker |
+| `stale_worker_cleared` | DEBUG | `method`, `url`, `execution_id` | `tabs_presenter_worker` |
+
+All rows listing `execution_id` above (plus `history_entry_recorded` and `history_masking_applied`
+in [History](#history) — 20 call sites total) emit `execution_id=<16-hex>` on bound sends and
+`execution_id=-` when unbound, except `script_output_ignored`, which uses `execution_id_suffix` to
+omit the suffix on direct unbound calls. Failure, timeout, and cancellation rows without
+`execution_id` (`request_cancelled`, `request_error`, `request_execution_failed`,
+`retry_cancelled_during_backoff`, `retryable_error`, `retry_exhausted`,
+`retry_loop_invariant_failed`, `http_connection_failed`, `http_request_timed_out`,
+`http_request_failed`, `yaml_to_json_conversion_failed`, `template_integer_conversion_failed`,
+`worker_run_cancelled`, `script_error`, plus `http_request_aborted_by_cancellation` and pre-mint
+`request_send_rejected`) remain untouched for `PYPOST-1669` (`TD-12`). See
+[GUI HTTP send chain (PYPOST-1743)](#gui-http-send-chain-pypost-1743).
 
 ### Collections and persistence
 
@@ -541,13 +623,17 @@ Treat `endpoint` and webhook `target` as potentially sensitive — see
 | Event | Level | Key fields | Module |
 | --- | --- | --- | --- |
 | `history_entry_appended` | DEBUG | `method`, `url`, `count` | `history_manager` |
-| `history_entry_recorded` | DEBUG | `method`, `url`, `status`, `response_time_ms` | `request_service` |
-| `history_masking_applied` | DEBUG | `method`, `hidden_key_count` | `request_service` |
+| `history_entry_recorded` | DEBUG | `method`, `url`, `status`, `response_time_ms`, `execution_id` | `request_service` |
+| `history_masking_applied` | DEBUG | `method`, `hidden_key_count`, `execution_id` | `request_service` |
 | `history_record_failed` | ERROR | `error` | `request_service` |
 | `history_cap_enforced` | WARNING | `max` | `history_manager` |
 | `history_cleared` | INFO/DEBUG | `count` | panel / manager |
 | `history_curl_copied` | INFO | `method`, `url` | history panel |
 | `history_load_async_dispatched` | INFO | `path` | `history_manager` |
+
+`history_entry_recorded` and `history_masking_applied` inherit `execution_id` via
+`execution_id_or_dash()` (`PYPOST-1743`); `history_record_failed` remains untouched for
+`PYPOST-1669` (`TD-12`).
 
 ### Templates
 

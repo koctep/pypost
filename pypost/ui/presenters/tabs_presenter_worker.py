@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer
 
+from pypost.core.execution_context import execution_id_or_dash, execution_id_suffix
 from pypost.models.errors import ErrorCategory, ExecutionError
 from pypost.ui.collection_item_dialogs import show_request_error, show_request_failed_error
 from pypost.core.lifecycle import record_lifecycle_event, teardown_correlation_id
@@ -17,6 +18,15 @@ if TYPE_CHECKING:
     from pypost.ui.presenters.tabs_presenter import RequestTab, TabsPresenter
 
 logger = logging.getLogger(__name__)
+
+
+def coerce_execution_id(value: object) -> str | None:
+    """Return a non-blank ``str`` execution_id, else ``None`` (guards MagicMock workers)."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
 
 _ERROR_MESSAGES = {
     ErrorCategory.NETWORK: (
@@ -89,18 +99,23 @@ class TabsPresenterWorkerHandlers:
         tab: RequestTab,
         response: ResponseData,
         generation: int | None = None,
+        execution_id: str | None = None,
     ) -> None:
         if not self._claim_terminal(tab, generation):
             return
+        worker_eid = coerce_execution_id(getattr(tab.worker, "execution_id", None))
+        tab_eid = coerce_execution_id(getattr(tab, "_execution_id", None))
+        resolved_eid = coerce_execution_id(execution_id) or worker_eid or tab_eid
         self._clear_tab_worker(tab)
         self._discard_chunk_buffer(tab)
         method = tab.request_data.method if tab.request_data else "UNKNOWN"
         logger.info(
-            "request_finished method=%s status_code=%s elapsed_time=%.3fs size=%s",
+            "request_finished method=%s status_code=%s elapsed_time=%.3fs size=%s execution_id=%s",
             method,
             response.status_code,
             response.elapsed_time,
             response.size,
+            execution_id_or_dash(resolved_eid),
         )
         self._metrics.track_response_received(method, str(response.status_code))
         hidden_fields = (
@@ -157,16 +172,22 @@ class TabsPresenterWorkerHandlers:
         tab: RequestTab,
         logs: list[str],
         err: object,
+        execution_id: str | None = None,
     ) -> None:
         if self._delivery_is_fenced(tab):
             return
+        resolved_eid = coerce_execution_id(execution_id) or coerce_execution_id(
+            getattr(tab, "_execution_id", None)
+        )
         if logs:
+            eid = execution_id_or_dash(resolved_eid)
             for line in str(logs).splitlines():
-                logger.debug("script_output tab_id=%s line=%s", id(tab), line)
+                logger.debug("script_output tab_id=%s line=%s execution_id=%s", id(tab), line, eid)
         if err is not None and not isinstance(err, str):
             logger.warning(
-                "script_output_ignored reason=invalid_error_type type=%s",
+                "script_output_ignored reason=invalid_error_type type=%s%s",
                 type(err).__name__,
+                execution_id_suffix(resolved_eid),
             )
             return
         if err:
@@ -228,7 +249,13 @@ class TabsPresenterWorkerHandlers:
         if reason == "stale":
             method = request_data.method if request_data else "UNKNOWN"
             url = request_data.url if request_data else ""
-            logger.debug("stale_worker_cleared method=%s url=%s", method, url)
+            stale_eid = coerce_execution_id(getattr(tab.worker, "execution_id", None))
+            logger.debug(
+                "stale_worker_cleared method=%s url=%s execution_id=%s",
+                method,
+                url,
+                execution_id_or_dash(stale_eid),
+            )
         tab.worker = None
 
     def _reset_tab_ui_state(self: TabsPresenter, tab: RequestTab) -> None:

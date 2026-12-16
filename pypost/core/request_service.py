@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from pypost.core.alert_manager import AlertManager, AlertPayload
+from pypost.core.execution_context import execution_id_or_dash
 from pypost.core.history_manager import HistoryManager
 from pypost.core.http_client import HTTPClient, ResolvedRequestFields
 from pypost.core.http_client_protocol import HTTPClientProtocol
@@ -116,11 +117,12 @@ class RequestService:
             else "app_default" if self._default_retry_policy is not None else "hardcoded_fallback"
         )
         logger.debug(
-            "retry_policy_resolved method=%s url=%r source=%s max_retries=%d",
+            "retry_policy_resolved method=%s url=%r source=%s max_retries=%d execution_id=%s",
             request.method,
             request.url,
             _policy_source,
             policy.max_retries if policy else 0,
+            execution_id_or_dash(),
         )
         max_retries = policy.max_retries if policy else 0
         delay = policy.retry_delay_seconds if policy else 1.0
@@ -138,11 +140,12 @@ class RequestService:
                 )
 
             logger.debug(
-                "http_attempt method=%s url=%r attempt=%d max_retries=%d",
+                "http_attempt method=%s url=%r attempt=%d max_retries=%d execution_id=%s",
                 request.method,
                 request.url,
                 attempt,
                 max_retries,
+                execution_id_or_dash(),
             )
 
             try:
@@ -186,12 +189,14 @@ class RequestService:
                     self._emit_exhaustion_alert(request, request_name, max_retries, last_error)
                     raise last_error
                 logger.warning(
-                    "retryable_status method=%s url=%r status=%d attempt=%d max_retries=%d",
+                    "retryable_status method=%s url=%r status=%d attempt=%d max_retries=%d"
+                    " execution_id=%s",
                     request.method,
                     request.url,
                     response.status_code,
                     attempt,
                     max_retries,
+                    execution_id_or_dash(),
                 )
                 last_error = ExecutionError(
                     category=ErrorCategory.NETWORK,
@@ -207,11 +212,12 @@ class RequestService:
             # Exponential back-off (capped at 60 s)
             wait = min(delay * (multiplier**attempt), 60.0)
             logger.debug(
-                "retry_backoff method=%s url=%r attempt=%d wait_seconds=%.2f",
+                "retry_backoff method=%s url=%r attempt=%d wait_seconds=%.2f execution_id=%s",
                 request.method,
                 request.url,
                 attempt,
                 wait,
+                execution_id_or_dash(),
             )
             end = time.monotonic() + wait
             while time.monotonic() < end:
@@ -280,9 +286,10 @@ class RequestService:
     ) -> None:
         """Log and metric for sensitive-data masking during history write."""
         logger.debug(
-            "history_masking_applied method=%s hidden_key_count=%d",
+            "history_masking_applied method=%s hidden_key_count=%d execution_id=%s",
             method,
             hidden_key_count,
+            execution_id_or_dash(),
         )
         if hidden_key_count > 0:
             self._metrics.track_hidden_value_mask_applied("history")
@@ -290,11 +297,13 @@ class RequestService:
     def _emit_history_entry_observability(self, entry: HistoryEntry) -> None:
         """Log and metric after a history entry is persisted."""
         logger.debug(
-            "history_entry_recorded method=%s url=%s status=%d response_time_ms=%.1f",
+            "history_entry_recorded method=%s url=%s status=%d response_time_ms=%.1f"
+            " execution_id=%s",
             entry.method,
             entry.url,
             entry.status_code,
             entry.response_time_ms,
+            execution_id_or_dash(),
         )
         self._metrics.track_history_entry_appended(entry.method)
 
