@@ -29,7 +29,10 @@ from pypost.core.collection_import_lifecycle_policy import (
     DEFAULT_COLLECTION_IMPORT_LIFECYCLE_POLICY,
 )
 from pypost.models.models import Collection
-from pypost.ui.presenters.collection_import_actions import CollectionImportActions
+from pypost.ui.presenters.collection_import_actions import (
+    CollectionImportActions,
+    ImportCallbacks,
+)
 from tests.helpers.collections_tree import FakeRequestManager
 
 pytestmark = [pytest.mark.slow, pytest.mark.timeout(120)]
@@ -100,10 +103,12 @@ def _make_actions(read_import_file: Callable[..., Any] | None = None) -> Any:
     return CollectionImportActions(
         QWidget(),
         FakeRequestManager([]),
-        read_import_file=read_import_file or _unused_reader,
-        refresh_tree=lambda: None,
-        restore_tree_state=lambda: None,
-        emit_collections_changed=lambda: None,
+        callbacks=ImportCallbacks(
+            read_import_file=read_import_file or _unused_reader,
+            refresh_tree=lambda: None,
+            restore_tree_state=lambda: None,
+            emit_collections_changed=lambda: None,
+        ),
     )
 
 

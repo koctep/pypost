@@ -146,6 +146,12 @@ main window, save dialog, save orchestrator, and settings dialog helpers.
 
 ### Callbacks (constructor)
 
+Pass the view, model, request manager and metrics tracker directly. Supply
+`operations=TreeOperations(...)` for lookup, removal, refresh, state restoration and
+optional export. Use `events=TreeEvents.from_presenter(self)` in the presenter.
+Tests can construct `TreeEvents` with named callbacks instead. If a WebSocket or MCP
+action produces no notification, check its optional event binding first.
+
 | Callback | Purpose |
 |----------|---------|
 | `find_item` | Locate `QStandardItem` by id and type |
@@ -158,6 +164,8 @@ main window, save dialog, save orchestrator, and settings dialog helpers.
 | `emit_open_isolated_websocket_tab` | After **New tab** on a WebSocket profile (PYPOST-1160) |
 | `emit_websocket_renamed` | After WebSocket profile rename |
 | `emit_websockets_deleted` | After delete with affected WebSocket profile IDs |
+| `emit_open_isolated_mcp_client_tab` | Open an isolated MCP client tab |
+| `emit_mcp_client_renamed` / `emit_mcp_clients_deleted` | Update affected MCP tabs |
 | `export_collection` | Optional clicked-index export (PYPOST-1013) |
 
 ## Configuration

@@ -21,8 +21,8 @@ from pypost.models.mcp_client import McpClientConnection
 from pypost.models.websocket import WebSocketConnection
 from pypost.ui.delegates import CollectionItemRenameDelegate
 from pypost.ui.presenters.collection_export_actions import CollectionExportActions
-from pypost.ui.presenters.collection_import_actions import CollectionImportActions
-from pypost.ui.presenters.collection_tree_actions import CollectionTreeActions
+from pypost.ui.presenters import collection_import_actions as imports
+from pypost.ui.presenters import collection_tree_actions as tree
 from pypost.ui.presenters.collection_tree_incremental import (
     log_tree_refresh,
     try_incremental_tree_refresh,
@@ -108,26 +108,19 @@ class CollectionsPresenter(QObject):
         self._view.expanded.connect(self._on_tree_expanded)
         self._view.collapsed.connect(self._on_tree_collapsed)
 
-        self._tree_actions = CollectionTreeActions(
+        self._tree_actions = tree.CollectionTreeActions(
             self._view,
             self._model,
             self._request_manager,
             self._metrics,
-            find_item=self._find_collection_item,
-            remove_item=self.remove_item_from_tree,
-            refresh_tree=self.refresh_tree,
-            restore_tree_state=self.restore_tree_state,
-            emit_collections_changed=self.collections_changed.emit,
-            emit_request_renamed=self.request_renamed.emit,
-            emit_requests_deleted=self.requests_deleted.emit,
-            emit_open_isolated_tab=self.open_request_in_isolated_tab.emit,
-            emit_open_isolated_websocket_tab=self.open_websocket_in_isolated_tab.emit,
-            emit_websocket_renamed=self.websocket_renamed.emit,
-            emit_websockets_deleted=self.websockets_deleted.emit,
-            emit_open_isolated_mcp_client_tab=self.open_mcp_client_in_isolated_tab.emit,
-            emit_mcp_client_renamed=self.mcp_client_renamed.emit,
-            emit_mcp_clients_deleted=self.mcp_clients_deleted.emit,
-            export_collection=self._export_collection_at_index,
+            operations=tree.TreeOperations(
+                find_item=self._find_collection_item,
+                remove_item=self.remove_item_from_tree,
+                refresh_tree=self.refresh_tree,
+                restore_tree_state=self.restore_tree_state,
+                export_collection=self._export_collection_at_index,
+            ),
+            events=tree.TreeEvents.from_presenter(self),
         )
         self._view.setItemDelegate(
             CollectionItemRenameDelegate(
@@ -147,20 +140,24 @@ class CollectionsPresenter(QObject):
             export_collection=self.export_collection,
             export_all_collections=self.export_all_collections,
         )
-        self._import_actions = CollectionImportActions(
+        self._import_actions = imports.CollectionImportActions(
             self._panel,
             self._request_manager,
-            read_import_file=self._read_import_file,
-            refresh_tree=self.refresh_tree,
-            restore_tree_state=self.restore_tree_state,
-            emit_collections_changed=self.collections_changed.emit,
-            show_status=self._show_import_status,
-            clear_status=self._clear_import_status,
-            metrics=self._metrics,
-            library_manager=library_manager,
-            library_import_service=library_import_service,
-            library_selector=library_selector,
-            library_mode_selector=library_mode_selector,
+            callbacks=imports.ImportCallbacks(
+                read_import_file=self._read_import_file,
+                refresh_tree=self.refresh_tree,
+                restore_tree_state=self.restore_tree_state,
+                emit_collections_changed=self.collections_changed.emit,
+                show_status=self._show_import_status,
+                clear_status=self._clear_import_status,
+            ),
+            runtime=imports.ImportRuntime(metrics=self._metrics),
+            library=imports.ImportLibrary(
+                library_manager=library_manager,
+                library_import_service=library_import_service,
+                library_selector=library_selector,
+                library_mode_selector=library_mode_selector,
+            ),
             parent=self,
         )
         self._export_actions = CollectionExportActions(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QStandardItem, QStandardItemModel
@@ -27,7 +29,49 @@ from pypost.ui.collection_item_dialogs import (
     show_rename_not_found,
 )
 
+if TYPE_CHECKING:
+    from pypost.ui.presenters.collections_presenter import CollectionsPresenter
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TreeOperations:
+    find_item: Callable[[str, str], QStandardItem | None]
+    remove_item: Callable[[str, str], bool]
+    refresh_tree: Callable[[], None]
+    restore_tree_state: Callable[[], None]
+    export_collection: Callable[[QModelIndex], None] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TreeEvents:
+    emit_collections_changed: Callable[[], None]
+    emit_request_renamed: Callable[[str, str], None]
+    emit_requests_deleted: Callable[[list], None]
+    emit_open_isolated_tab: Callable[[RequestData], None]
+    emit_open_isolated_websocket_tab: Callable[[WebSocketConnection], None] | None = None
+    emit_open_isolated_mcp_client_tab: Callable[[McpClientConnection], None] | None = None
+    emit_websocket_renamed: Callable[[str, str], None] | None = None
+    emit_websockets_deleted: Callable[[list], None] | None = None
+    emit_mcp_client_renamed: Callable[[str, str], None] | None = None
+    emit_mcp_clients_deleted: Callable[[list], None] | None = None
+
+    @classmethod
+    def from_presenter(cls, presenter: CollectionsPresenter) -> TreeEvents:
+        """Bind each action notification to its corresponding presenter signal."""
+        return cls(
+            emit_collections_changed=presenter.collections_changed.emit,
+            emit_request_renamed=presenter.request_renamed.emit,
+            emit_requests_deleted=presenter.requests_deleted.emit,
+            emit_open_isolated_tab=presenter.open_request_in_isolated_tab.emit,
+            emit_open_isolated_websocket_tab=presenter.open_websocket_in_isolated_tab.emit,
+            emit_websocket_renamed=presenter.websocket_renamed.emit,
+            emit_websockets_deleted=presenter.websockets_deleted.emit,
+            emit_open_isolated_mcp_client_tab=presenter.open_mcp_client_in_isolated_tab.emit,
+            emit_mcp_client_renamed=presenter.mcp_client_renamed.emit,
+            emit_mcp_clients_deleted=presenter.mcp_clients_deleted.emit,
+        )
 
 
 class CollectionTreeActions:
@@ -40,45 +84,32 @@ class CollectionTreeActions:
         request_manager: RequestManager,
         metrics: MetricsTrackerProtocol,
         *,
-        find_item: Callable[[str, str], QStandardItem | None],
-        remove_item: Callable[[str, str], bool],
-        refresh_tree: Callable[[], None],
-        restore_tree_state: Callable[[], None],
-        emit_collections_changed: Callable[[], None],
-        emit_request_renamed: Callable[[str, str], None],
-        emit_requests_deleted: Callable[[list], None],
-        emit_open_isolated_tab: Callable[[RequestData], None],
-        emit_open_isolated_websocket_tab: Callable[[WebSocketConnection], None] | None = None,
-        emit_open_isolated_mcp_client_tab: Callable[[McpClientConnection], None] | None = None,
-        emit_websocket_renamed: Callable[[str, str], None] | None = None,
-        emit_websockets_deleted: Callable[[list], None] | None = None,
-        emit_mcp_client_renamed: Callable[[str, str], None] | None = None,
-        emit_mcp_clients_deleted: Callable[[list], None] | None = None,
-        export_collection: Callable[[QModelIndex], None] | None = None,
+        operations: TreeOperations,
+        events: TreeEvents,
     ) -> None:
         self._view = view
         self._model = model
         self._request_manager = request_manager
         self._metrics = metrics
-        self._find_item = find_item
-        self._remove_item = remove_item
-        self._refresh_tree = refresh_tree
-        self._restore_tree_state = restore_tree_state
-        self._emit_collections_changed = emit_collections_changed
-        self._emit_request_renamed = emit_request_renamed
-        self._emit_requests_deleted = emit_requests_deleted
-        self._emit_open_isolated_tab = emit_open_isolated_tab
+        self._find_item = operations.find_item
+        self._remove_item = operations.remove_item
+        self._refresh_tree = operations.refresh_tree
+        self._restore_tree_state = operations.restore_tree_state
+        self._emit_collections_changed = events.emit_collections_changed
+        self._emit_request_renamed = events.emit_request_renamed
+        self._emit_requests_deleted = events.emit_requests_deleted
+        self._emit_open_isolated_tab = events.emit_open_isolated_tab
         self._emit_open_isolated_websocket_tab = (
-            emit_open_isolated_websocket_tab or (lambda _conn: None)
+            events.emit_open_isolated_websocket_tab or (lambda _conn: None)
         )
         self._emit_open_isolated_mcp_client_tab = (
-            emit_open_isolated_mcp_client_tab or (lambda _conn: None)
+            events.emit_open_isolated_mcp_client_tab or (lambda _conn: None)
         )
-        self._emit_websocket_renamed = emit_websocket_renamed or (lambda _id, _name: None)
-        self._emit_websockets_deleted = emit_websockets_deleted or (lambda _ids: None)
-        self._emit_mcp_client_renamed = emit_mcp_client_renamed or (lambda _id, _name: None)
-        self._emit_mcp_clients_deleted = emit_mcp_clients_deleted or (lambda _ids: None)
-        self._export_collection = export_collection
+        self._emit_websocket_renamed = events.emit_websocket_renamed or (lambda _id, _name: None)
+        self._emit_websockets_deleted = events.emit_websockets_deleted or (lambda _ids: None)
+        self._emit_mcp_client_renamed = events.emit_mcp_client_renamed or (lambda _id, _name: None)
+        self._emit_mcp_clients_deleted = events.emit_mcp_clients_deleted or (lambda _ids: None)
+        self._export_collection = operations.export_collection
         self._pending_rename: dict | None = None
 
     @property
