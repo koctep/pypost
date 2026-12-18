@@ -26,7 +26,7 @@
 | `pypost/core/storage.py` | 80 | 364 | 380 |
 | `pypost/core/template_service.py` | 36 | 230 | 265 |
 | `pypost/core/websocket_registry.py` | — | 117 | 131 |
-| `pypost/ui/mcp_persistence_transaction.py` | — | 857 | 943 |
+| `pypost/ui/mcp_persistence_transaction.py` | — | 889 | 943 |
 | `pypost/ui/mcp_server_controller.py` | — | 482 | 795 |
 | `pypost/ui/presenters/collection_import_actions.py` | — | 794 | 874 |
 | `pypost/ui/presenters/collections_presenter.py` | — | 479 | 535 |
