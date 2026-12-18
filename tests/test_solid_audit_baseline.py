@@ -90,3 +90,19 @@ class TestSolidAuditBaseline(unittest.TestCase):
             makefile_text,
             msg="Makefile must define check-baseline-metrics target",
         )
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    ("path", "expected_cap"),
+    [
+        ("pypost/ui/widgets/library_manager_panel.py", 1012),
+        ("pypost/ui/mcp_persistence_transaction.py", 943),
+        ("pypost/ui/presenters/collection_import_actions.py", 874),
+        ("pypost/core/encryption_migration.py", 828),
+        ("pypost/ui/widgets/request_editor.py", 808),
+    ],
+)
+def test_mid_size_module_cap_registered(path: str, expected_cap: int) -> None:
+    """Pin the five mid-size module limits (PYPOST-1751)."""
+    assert _baseline.FILE_CAPS.get(path) == expected_cap
