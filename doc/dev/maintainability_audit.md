@@ -421,6 +421,23 @@ log-only or log+dialog.
 
 Convention documented in **PYPOST-739** (R-P3-003).
 
+### TD-10 delivery order
+
+The [PYPOST-1675 plan](../../ai-tasks/PYPOST-1675/20-architecture.md) divides the work on broad
+catches and library dialogs into four [sprint issues](../../ai-tasks/PYPOST-1675/30-development.md):
+
+1. PYPOST-1756 (persistence transaction) comes first. It also adds a traceback helper that leaves
+   out the exception message, and the test that limits `except Exception` in `pypost/`.
+2. PYPOST-1757 (supervisor, WebSocket transport) and PYPOST-1758 (registry, library presenter,
+   library file readers) use both. They can follow in either order.
+3. PYPOST-1759 (message boxes in `library_dialogs.py`) is independent.
+
+On 2026-12-18 `pypost/` had 205 `except Exception` handlers against the limit of 204. The expected
+count after all four issues is 187. In the modules of PYPOST-1756, PYPOST-1757 and PYPOST-1758, a
+handler that stays broad needs a comment that starts with `Last-resort boundary:` and must log a
+traceback or re-raise. PYPOST-1759 does not change the handlers in `library_dialogs.py`; their
+logging belongs to PYPOST-1654.
+
 ## PYPOST-40 Alignment
 
 | Theme | Status |
