@@ -60,6 +60,27 @@ Example (INFO):
 | Legacy modules | Human-readable prefix | See [Legacy migration](#legacy-migration) |
 | Uvicorn (metrics/MCP threads) | Uvicorn default | Uses `log_config=None` (PYPOST-1081); see [Test Log Guardrails](test_log_guardrails.md) |
 
+## Secret-safe tracebacks
+
+Use `pypost.core.safe_traceback.safe_traceback(exc)` where errors may contain
+credentials, settings or response data. Keep `exc_info` off. A conventional
+`logger.exception` call can expose the message and source lines.
+
+```python
+from pypost.core.safe_traceback import safe_traceback
+
+# Inside a handler with a known, non-sensitive stage name
+logger.warning("settings_write_failed stage=%s traceback=%s", stage, safe_traceback(exc))
+```
+
+The final field is one line containing the type and the last 20 locations at most
+(`module:line in function`) per exception. Up to two causes follow. Explicit
+causes take precedence over implicit context. Suppressed contexts, cycles beyond
+the first occurrence, group members, messages, arguments, notes, source and locals
+are omitted. No configuration is needed. Keep this field out of user messages
+and metric labels. See [MCP persistence](mcp_persistence_diagnostics.md) for
+diagnostic fields and recovery examples.
+
 ## Execution Identifiers
 
 PyPost correlates related log lines across UI, worker-thread, service, async, and IPC boundaries

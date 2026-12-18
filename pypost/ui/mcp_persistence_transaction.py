@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from pypost.core.config_manager import ConfigManager, StrictConfigError
 from pypost.core.metrics_protocol import MetricsTrackerProtocol, resolve_metrics
+from pypost.core.safe_traceback import safe_traceback
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.settings import AppSettings
 from pypost.ui.mcp_port_validation import (
@@ -48,6 +49,7 @@ class PersistenceDiagnostic:
     cause_type: str = ""
     cause_category: str = ""
     errno_name: str = ""
+    traceback: str = ""
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,7 @@ def classify_persistence_exception(exc: BaseException, stage: str) -> Persistenc
         cause_type=cause_type,
         cause_category=cause_category,
         errno_name=err_name,
+        traceback=safe_traceback(exc),
     )
 
 
@@ -178,13 +181,14 @@ def log_persistence_stage_failure(diag: PersistenceDiagnostic) -> None:
     """Emit a structured, secret-free warning for a failed persistence stage."""
     logger.warning(
         "mcp_persistence_stage_failed stage=%s category=%s failure_type=%s "
-        "cause_type=%s cause_category=%s errno=%s",
+        "cause_type=%s cause_category=%s errno=%s traceback=%s",
         diag.stage or "unknown",
         diag.category or "persistence_failure",
         diag.failure_type or "unknown",
         diag.cause_type or "none",
         diag.cause_category or "none",
         diag.errno_name or "none",
+        diag.traceback,
     )
 
 
@@ -336,7 +340,7 @@ class ConfigManagerSettingsStore:
     def _settings_match_expected(self, expected_previous: Any) -> bool:
         try:
             return bool(self.config_manager.load_config_strict() == expected_previous)
-        except Exception:
+        except (StrictConfigError, OSError):
             return False
 
     @staticmethod
@@ -374,15 +378,17 @@ class ConfigManagerSettingsStore:
     ) -> RollbackResult:
         try:
             rollback = self.restore(expected_previous, expected_previous_overlay)
+        # Last-resort boundary: recover the journal even if restore crashes.
         except Exception as exc:
             diag = classify_persistence_exception(exc, "rollback_settings")
             logger.warning(
                 "mcp_library_save_rollback_failed stage=%s category=%s "
-                "failure_type=%s cause_type=%s",
+                "failure_type=%s cause_type=%s traceback=%s",
                 diag.stage,
                 diag.category,
                 diag.failure_type,
                 diag.cause_type or "none",
+                diag.traceback,
             )
             self._recover_pending()
             return RollbackResult(
@@ -409,6 +415,7 @@ class ConfigManagerSettingsStore:
     ) -> SaveResult:
         try:
             journal = self._stage_journal(candidate_overlay)
+        # Last-resort boundary: abort before writing without a journal.
         except Exception as exc:
             diag = classify_persistence_exception(exc, "journal_staging")
             log_persistence_stage_failure(diag)
@@ -417,21 +424,28 @@ class ConfigManagerSettingsStore:
         settings_to_save = deepcopy(candidate_settings)
         try:
             self._save_settings_strict(settings_to_save)
+        # Last-resort boundary: restore settings after any partial write.
         except Exception as exc:
             diag = classify_persistence_exception(exc, "settings_save")
             log_persistence_stage_failure(diag)
-            if self._settings_match_expected(expected_previous):
-                self._clear_journal_best_effort(journal)
-                return self._failed_save_result(diag)
-            rb = self._rollback_on_commit_failure(
-                expected_previous, expected_previous_overlay, journal
-            )
+            unchanged = False
+            rb = None
+            try:
+                unchanged = self._settings_match_expected(expected_previous)
+            finally:
+                if unchanged:
+                    self._clear_journal_best_effort(journal)
+                else:
+                    rb = self._rollback_on_commit_failure(
+                        expected_previous, expected_previous_overlay, journal
+                    )
             return self._failed_save_result(diag, rollback_result=rb)
 
         try:
             persisted = self.config_manager.load_config_strict()
             if persisted != settings_to_save:
                 raise VerificationError("settings_readback")
+        # Last-resort boundary: roll back an unverifiable settings write.
         except Exception as exc:
             diag = classify_persistence_exception(exc, "settings_readback")
             log_persistence_stage_failure(diag)
@@ -453,6 +467,7 @@ class ConfigManagerSettingsStore:
 
             try:
                 overlay = LocalLibraryOverlay.model_validate(candidate_overlay)
+            # Last-resort boundary: undo settings if overlay validation fails.
             except Exception as exc:
                 diag = classify_persistence_exception(exc, "overlay_validation")
                 log_persistence_stage_failure(diag)
@@ -463,6 +478,7 @@ class ConfigManagerSettingsStore:
 
             try:
                 self.overlay_manager.save_overlay(overlay)
+            # Last-resort boundary: restore both files after a partial save.
             except Exception as exc:
                 diag = classify_persistence_exception(exc, "overlay_save")
                 log_persistence_stage_failure(diag)
@@ -475,6 +491,7 @@ class ConfigManagerSettingsStore:
                 persisted_overlay = self.overlay_manager.get_overlay(overlay.library_id)
                 if persisted_overlay.model_dump(mode="json") != overlay.model_dump(mode="json"):
                     raise VerificationError("overlay_readback")
+            # Last-resort boundary: roll back unverifiable overlay writes.
             except Exception as exc:
                 diag = classify_persistence_exception(exc, "overlay_readback")
                 log_persistence_stage_failure(diag)
@@ -513,15 +530,17 @@ class ConfigManagerSettingsStore:
                 if not overlay_restored:
                     raise VerificationError("rollback_overlay")
             self._clear_journal(journal)
+        # Last-resort boundary: attempt journal recovery if restore fails.
         except Exception as exc:
             diag = classify_persistence_exception(exc, stage)
             logger.warning(
                 "mcp_library_save_rollback_failed stage=%s category=%s "
-                "failure_type=%s cause_type=%s",
+                "failure_type=%s cause_type=%s traceback=%s",
                 diag.stage,
                 diag.category,
                 diag.failure_type,
                 diag.cause_type or "none",
+                diag.traceback,
             )
             self._recover_pending()
             return RollbackResult(
@@ -584,11 +603,19 @@ class ConfigManagerSettingsStore:
         self._fsync_directory(self._journal_path.parent)
         return journal
 
-    def _recover_pending(self) -> None:
-        if not self._journal_path.is_file():
-            return
+    def _read_journal(self) -> dict:
+        content = self._journal_path.read_text(encoding="utf-8")
         try:
-            journal = json.loads(self._journal_path.read_text(encoding="utf-8"))
+            journal: dict = json.loads(content)
+            return journal
+        except RecursionError as exc:
+            raise ValueError("excessive journal nesting") from exc
+
+    def _recover_pending(self) -> None:
+        try:
+            if not self._journal_path.is_file():
+                return
+            journal = self._read_journal()
             backup_dir = Path(journal["backup_dir"])
             self._restore_file(
                 self.config_manager.config_path,
@@ -603,15 +630,16 @@ class ConfigManagerSettingsStore:
                     bool(journal.get("overlay_exists")),
                 )
             self._clear_journal(journal)
-        except Exception as exc:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             # Leave the intent record for the next initialization; do not expose
             # serialized settings or secret values in the diagnostic.
             diag = classify_persistence_exception(exc, "journal_recovery")
             logger.warning(
-                "mcp_journal_recovery_failed stage=%s category=%s failure_type=%s",
+                "mcp_journal_recovery_failed stage=%s category=%s failure_type=%s traceback=%s",
                 diag.stage,
                 diag.category,
                 diag.failure_type,
+                diag.traceback,
             )
             return
 
@@ -661,13 +689,14 @@ class ConfigManagerSettingsStore:
     def _clear_journal_best_effort(self, journal: dict | None) -> None:
         try:
             self._clear_journal(journal)
-        except Exception as exc:
+        except OSError as exc:
             diag = classify_persistence_exception(exc, "journal_recovery")
             logger.warning(
-                "mcp_journal_recovery_failed stage=%s category=%s failure_type=%s",
+                "mcp_journal_recovery_failed stage=%s category=%s failure_type=%s traceback=%s",
                 diag.stage,
                 diag.category,
                 diag.failure_type,
+                diag.traceback,
             )
 
 
@@ -754,6 +783,7 @@ class LibraryMcpSaveTransaction:
                     persisted = self.overlay_manager.get_overlay(overlay.library_id)
                     if persisted.model_dump(mode="json") != overlay.model_dump(mode="json"):
                         raise VerificationError("overlay_readback")
+            # Last-resort boundary: undo committed settings on overlay failure.
             except Exception as exc:
                 diag = classify_persistence_exception(exc, stage)
                 log_persistence_stage_failure(diag)
@@ -828,6 +858,7 @@ class LibraryMcpSaveTransaction:
             if self.registry is not None and self.registry_snapshot is not None:
                 stage = "rollback_registry"
                 self.registry.restore_snapshot(self.registry_snapshot)
+        # Last-resort boundary: report incomplete rollback to the caller.
         except Exception as exc:
             diag = classify_persistence_exception(exc, stage)
             self._metrics.track_mcp_library_save(
@@ -835,11 +866,12 @@ class LibraryMcpSaveTransaction:
             )
             logger.warning(
                 "mcp_library_save_rollback_failed stage=%s category=%s "
-                "failure_type=%s cause_type=%s",
+                "failure_type=%s cause_type=%s traceback=%s",
                 diag.stage,
                 diag.category,
                 diag.failure_type,
                 diag.cause_type or "none",
+                diag.traceback,
             )
             return RollbackResult(
                 False,

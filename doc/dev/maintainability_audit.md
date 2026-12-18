@@ -304,9 +304,11 @@ probe. Full naming rules for log lines are in [logging.md](logging.md).
 | `core/qt/` | Workers emit failure signals; log on worker-side errors |
 | `ui/` | Presenters choose log-only vs log+dialog; call `collection_item_dialogs` helpers |
 
-**No bare `except:`** anywhere in `pypost/`. Prefer typed exceptions over `except Exception`;
-when a last-resort catch is required (desktop resilience), use `logger.exception` and document
-why (see `deserialize_environment_records` in `storage.py`).
+**No bare `except:`** anywhere in `pypost/`. Prefer typed exceptions. For each required
+`except Exception`, explain why in a preceding `# Last-resort boundary:` comment.
+Re-raise or log the traceback. When messages or source lines could reveal secrets,
+use [`safe_traceback(exc)`](logging.md#secret-safe-tracebacks) with a fixed event name.
+Use `logger.exception` only when the full traceback is safe.
 
 ### Pattern 1 — Log-only
 
@@ -339,7 +341,7 @@ must confirm a destructive step.
 
 **Do:**
 
-1. Log the failure (`logger.error` with context, or `logger.exception` for unexpected errors).
+1. Log the failure with context, following the traceback rules above.
 2. Show a dialog via a helper in `pypost/ui/collection_item_dialogs.py` — do not call
    `QMessageBox` directly in presenters except for flows not yet migrated. The largest
    unmigrated flow is `pypost/ui/dialogs/library_dialogs.py` (`24` direct calls), tracked in
@@ -413,8 +415,8 @@ log-only or log+dialog.
   [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655).
 - **22 broad catches log with `logger.error` but no `exc_info=True`**, so the traceback is lost,
   and `LibraryOperationWorker.run()` emits `operation_failed` without logging. Both are tracked in
-  [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654). In a broad catch, use
-  `logger.exception` or pass `exc_info=True`.
+  [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654). Follow the layer rules
+  above when restoring tracebacks.
 - **80 direct `QMessageBox` call sites**: `53` in `collection_item_dialogs.py` (the helper hub),
   `24` in `library_dialogs.py`, `3` elsewhere.
 - Layer rules hold for `models/` (no broad catches, no logging) and `core/` (no Qt dialogs).
