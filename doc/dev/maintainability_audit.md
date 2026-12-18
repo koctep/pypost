@@ -179,6 +179,22 @@ and capping the `>1,000` LOC modules is tracked in
 
 See [solid_audit.md](solid_audit.md) for cap refresh procedure.
 
+### TD-7 delivery order
+
+The [PYPOST-1674 plan](../../ai-tasks/PYPOST-1674/20-architecture.md) divides the work
+into four [sprint issues](../../ai-tasks/PYPOST-1674/30-development.md). Start with
+PYPOST-1748, which groups collection action dependencies into typed parameter objects.
+Then remeasure the presenter for PYPOST-1749 and the import actions for PYPOST-1751.
+PYPOST-1750 can migrate the MCP dialog and editor constructors independently.
+
+Run `make check-baseline-metrics` against `FILE_CAPS` in
+`scripts/audit_baseline_metrics.py`. No environment changes are required.
+A passing check only establishes that monitored files fit their caps. For PYPOST-1749,
+compare each of the six physical line counts with the plan's maximum of 90% of its
+existing cap. If a file exceeds that target, extract a cohesive helper and remeasure.
+For PYPOST-1751, set each of the five new caps to 110% of its current line count,
+rounded up. Use fresh measurements whenever the audit snapshot differs from the code.
+
 ## Complexity Hotspots
 
 Top function hotspots on 2026-12-06 (PYPOST-1616, McCabe `CC` and max nesting depth `ND`). The
