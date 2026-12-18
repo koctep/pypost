@@ -175,7 +175,9 @@ The full table is in
 modules at `>= 500` LOC, `29` are uncapped. Restoring headroom and capping five 500–999 LOC
 modules is tracked in [PYPOST-1652](https://pypost.atlassian.net/browse/PYPOST-1652); splitting
 and capping the `>1,000` LOC modules is tracked in
-[PYPOST-1626](https://pypost.atlassian.net/browse/PYPOST-1626).
+[PYPOST-1626](https://pypost.atlassian.net/browse/PYPOST-1626). On 2026-12-18,
+[PYPOST-1751](https://pypost.atlassian.net/browse/PYPOST-1751) registered limits
+for the five 500–999 LOC modules.
 
 See [solid_audit.md](solid_audit.md) for cap refresh procedure.
 

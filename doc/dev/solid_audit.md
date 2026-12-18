@@ -108,6 +108,28 @@ make check-baseline-metrics
 make test PYTEST_ARGS='tests/test_module_headroom.py tests/test_solid_audit_baseline.py'
 ```
 
+### Five mid-size modules with a first limit (PYPOST-1751)
+
+On 2026-12-18 these modules, none of which had a limit before, were added to `FILE_CAPS`.
+Each limit is 110% of the measured line count, rounded up.
+
+| Module | Measured lines | Limit |
+| --- | ---: | ---: |
+| `pypost/ui/widgets/library_manager_panel.py` | 920 | 1012 |
+| `pypost/ui/mcp_persistence_transaction.py` | 857 | 943 |
+| `pypost/ui/presenters/collection_import_actions.py` | 794 | 874 |
+| `pypost/core/encryption_migration.py` | 752 | 828 |
+| `pypost/ui/widgets/request_editor.py` | 734 | 808 |
+
+Any edit that changes the line count of one of these modules now also requires
+`make baseline-metrics`, even when the module stays within its limit.
+
+`test_mid_size_module_cap_registered` in `tests/test_solid_audit_baseline.py` pins the exact
+limits. To change one, update `FILE_CAPS`, the test and the snapshot together.
+
+These modules are not part of the PYPOST-1749 reserve test: a limit of size plus 10% leaves
+only about 9.1% of the limit free.
+
 ### Configuration and maintenance
 
 - `FILE_CAPS` defines monitored file limits; `MAIN_WINDOW_CLASS_CAP` separately guards the

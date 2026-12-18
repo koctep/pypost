@@ -100,6 +100,16 @@ FILE_CAPS: dict[str, int] = {
     # cohesive growth; cap re-derived from measured 370 + ~10% headroom
     # (ceil(370 * 1.10) = 407).
     "pypost/core/mcp_server_impl.py": 407,
+    # PYPOST-1652/PYPOST-1751: first limit; measured 920 + 10%, rounded up.
+    "pypost/ui/widgets/library_manager_panel.py": 1012,
+    # PYPOST-1652/PYPOST-1751: first limit; measured 857 + 10%, rounded up.
+    "pypost/ui/mcp_persistence_transaction.py": 943,
+    # PYPOST-1652/PYPOST-1751: first limit; measured 794 + 10%, rounded up.
+    "pypost/ui/presenters/collection_import_actions.py": 874,
+    # PYPOST-1652/PYPOST-1751: first limit; measured 752 + 10%, rounded up.
+    "pypost/core/encryption_migration.py": 828,
+    # PYPOST-1652/PYPOST-1751: first limit; measured 734 + 10%, rounded up.
+    "pypost/ui/widgets/request_editor.py": 808,
 }
 
 MAIN_WINDOW_CLASS = "MainWindow"
