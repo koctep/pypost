@@ -11,6 +11,7 @@ from tests.helpers.collections_tree import (
     FakeRequestManager,
     FakeStateManager,
     make_collection,
+    make_mcp_client,
     make_request,
     make_websocket,
     patch_rename_context_menu,
@@ -439,6 +440,19 @@ class TestCollectionsPresenter(unittest.TestCase):
 
         index = presenter._model.item(0).index()
         self.assertTrue(presenter.widget.isExpanded(index))
+
+    def test_add_saved_mcp_client_preserves_selected_collection(self):
+        col = make_collection("c1", "Tools")
+        presenter = self._make_presenter([col])
+        root = presenter._model.item(0)
+        presenter.widget.setCurrentIndex(root.index())
+        profile = make_mcp_client("m1", "Local")
+        col.mcp_clients.append(profile)
+
+        self.assertTrue(presenter.add_saved_mcp_client_to_tree(profile, "c1"))
+        self.assertEqual(presenter.widget.currentIndex(), root.index())
+        self.assertEqual(root.child(0).text(), "mcp Local")
+        self.assertEqual(root.child(0).data(Qt.ItemDataRole.UserRole).id, "m1")
 
     def test_add_saved_websocket_to_tree_appends_ws_row(self):
         """PYPOST-1161: Save As incremental tree insert for WebSocket profiles."""

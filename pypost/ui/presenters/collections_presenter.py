@@ -24,6 +24,7 @@ from pypost.ui.presenters.collection_export_actions import CollectionExportActio
 from pypost.ui.presenters import collection_import_actions as imports
 from pypost.ui.presenters import collection_tree_actions as tree
 from pypost.ui.presenters.collection_tree_incremental import (
+    insert_saved_item,
     log_tree_refresh,
     try_incremental_tree_refresh,
 )
@@ -261,79 +262,25 @@ class CollectionsPresenter(QObject):
 
     def add_saved_request_to_tree(self, request: RequestData, collection_id: str) -> bool:
         """Insert a newly saved request without rebuilding the full tree model."""
-        col_item = self._find_collection_item(collection_id, "collection")
-        if col_item is None:
-            for col in self._request_manager.get_collections():
-                if col.id == collection_id:
-                    return self._insert_collection_into_tree(col)
-            logger.warning(
-                "add_saved_request_to_tree_failed reason=collection_not_found"
-                " collection_id=%s request_id=%s",
-                collection_id,
-                request.id,
-            )
-            return False
-
-        col_item.appendRow(self._make_request_item(request))
-        self._expand_collection_if_saved(collection_id, col_item)
-        logger.info(
-            "add_saved_request_to_tree_completed collection_id=%s request_id=%s",
-            collection_id,
-            request.id,
+        return insert_saved_item(
+            self, collection_id, request, self._make_request_item, "request", logger
         )
-        return True
 
     def add_saved_websocket_to_tree(
         self, ws: WebSocketConnection, collection_id: str
     ) -> bool:
-        """Insert a newly saved WebSocket profile without rebuilding the full tree model."""
-        col_item = self._find_collection_item(collection_id, "collection")
-        if col_item is None:
-            for col in self._request_manager.get_collections():
-                if col.id == collection_id:
-                    return self._insert_collection_into_tree(col)
-            logger.warning(
-                "add_saved_websocket_to_tree_failed reason=collection_not_found"
-                " collection_id=%s ws_id=%s",
-                collection_id,
-                ws.id,
-            )
-            return False
-
-        col_item.appendRow(self._make_websocket_item(ws))
-        self._expand_collection_if_saved(collection_id, col_item)
-        logger.info(
-            "add_saved_websocket_to_tree_completed collection_id=%s ws_id=%s",
-            collection_id,
-            ws.id,
+        """Insert a newly saved WebSocket profile without rebuilding the full tree."""
+        return insert_saved_item(
+            self, collection_id, ws, self._make_websocket_item, "websocket", logger
         )
-        return True
 
     def add_saved_mcp_client_to_tree(
         self, profile: McpClientConnection, collection_id: str
     ) -> bool:
-        """Insert a newly saved MCP Client profile without rebuilding the full tree."""
-        col_item = self._find_collection_item(collection_id, "collection")
-        if col_item is None:
-            for col in self._request_manager.get_collections():
-                if col.id == collection_id:
-                    return self._insert_collection_into_tree(col)
-            logger.warning(
-                "add_saved_mcp_client_to_tree_failed reason=collection_not_found"
-                " collection_id=%s profile_id=%s",
-                collection_id,
-                profile.id,
-            )
-            return False
-
-        col_item.appendRow(self._make_mcp_client_item(profile))
-        self._expand_collection_if_saved(collection_id, col_item)
-        logger.info(
-            "add_saved_mcp_client_to_tree_completed collection_id=%s profile_id=%s",
-            collection_id,
-            profile.id,
+        """Insert a newly saved MCP client profile without rebuilding the full tree."""
+        return insert_saved_item(
+            self, collection_id, profile, self._make_mcp_client_item, "mcp_client", logger
         )
-        return True
 
     def _insert_collection_into_tree(self, collection: Collection) -> bool:
         if self._find_collection_item(collection.id, "collection") is not None:

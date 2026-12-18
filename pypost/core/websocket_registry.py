@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
+from pypost.core.websocket_lookup import resolve_item
 from pypost.models.models import Collection
 from pypost.models.websocket import WebSocketConnection
 
@@ -113,17 +114,4 @@ class WebSocketRegistry:
 
     def find_item(self, item_id: str) -> Optional[Tuple[str, object, Collection]]:
         """Resolve an ID in O(1) to ('request' | 'websocket', object, owning_collection)."""
-        req_match = self.request_manager.find_request(item_id)
-        if req_match is not None:
-            req, col = req_match
-            logger.debug("find_item_resolved item_id=%s kind=request col_id=%s", item_id, col.id)
-            return ("request", req, col)
-
-        ws_match = self._ws_index.get(item_id)
-        if ws_match is not None:
-            conn, col = ws_match
-            logger.debug("find_item_resolved item_id=%s kind=websocket col_id=%s", item_id, col.id)
-            return ("websocket", conn, col)
-
-        logger.debug("find_item_not_found item_id=%s", item_id)
-        return None
+        return resolve_item(item_id, self.request_manager, self._ws_index, logger)

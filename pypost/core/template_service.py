@@ -15,6 +15,7 @@ from pypost.core.template_expression_tokenizer import (
 )
 from pypost.core.template_expression_types import IntegerConversionError, ValidationResult
 from pypost.core.template_service_render import (
+    check_strict_expressions,
     emit_render_success_observability,
     emit_validation_failure_observability,
     fallback_content_after_render_exception,
@@ -179,52 +180,17 @@ class TemplateService:
             )
             return True
 
-        # Evaluate all valid strict placeholders in one cached template. This keeps the
-        # fallback path linear in the number of placeholders and avoids one Jinja compile
-        # and render call per placeholder.
         tokens = (
-            template_tokens
-            if template_tokens is not None
-            else lex_template_expressions(content)
+            template_tokens if template_tokens is not None else lex_template_expressions(content)
         )
-        strict_expressions: list[str] = []
-        for token in tokens:
-            if not token.closed:
-                continue
-            expression = token.expression
-            if not self._function_expression_resolver.contains_strict_function(expression):
-                continue
-
-            expression_validation = self._validate_template_expressions([expression])
-            if not expression_validation.is_valid:
-                logger.debug(
-                    "strict_conversion_failure_identified source=validation "
-                    "function_name=%s code=%s",
-                    expression_validation.function_name or "unknown",
-                    expression_validation.code or "unknown",
-                )
-                return True
-
-            strict_expressions.append(expression)
-
-        if not strict_expressions:
-            return False
-
-        try:
-            strict_template = "".join(
-                "{{" + expression + "}}" for expression in strict_expressions
-            )
-            self._compile_template(strict_template).render(**variables)
-        except IntegerConversionError as conv_err:
-            logger.debug(
-                "strict_conversion_failure_identified source=eval error_type=%s",
-                type(conv_err).__name__,
-            )
-            return True
-        except Exception:
-            pass
-
-        return False
+        return check_strict_expressions(
+            tokens,
+            variables,
+            self._function_expression_resolver.contains_strict_function,
+            self._validate_template_expressions,
+            self._compile_template,
+            logger,
+        )
 
     def render_string_strict_conversion(
         self,

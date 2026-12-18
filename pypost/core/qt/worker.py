@@ -11,6 +11,7 @@ from pypost.core.execution_context import execution_context, get_execution_id, n
 from pypost.core.history_manager import HistoryManager
 from pypost.core.metrics_protocol import MetricsTrackerProtocol
 from pypost.core.execute_request_protocol import ExecuteRequestProtocol
+from pypost.core.qt.worker_diagnostics import log_worker_dependencies
 from pypost.core.request_service import RequestService
 from pypost.core.template_service import TemplateService
 from pypost.models.errors import ErrorCategory, ExecutionError
@@ -61,18 +62,7 @@ class RequestWorker(QThread):
         self.execution_id = (
             (execution_id or "").strip() or get_execution_id() or new_execution_id()
         )
-        if template_service is not None:
-            logger.debug("RequestWorker: propagating TemplateService id=%d", id(template_service))
-        logger.debug(
-            "RequestWorker: alert_manager_injected=%s id=%s",
-            alert_manager is not None,
-            id(alert_manager) if alert_manager is not None else "None",
-        )
-        logger.debug(
-            "RequestWorker: default_retry_policy_injected=%s max_retries=%s",
-            default_retry_policy is not None,
-            default_retry_policy.max_retries if default_retry_policy is not None else "N/A",
-        )
+        log_worker_dependencies(logger, template_service, alert_manager, default_retry_policy)
         if service is not None:
             logger.debug("RequestWorker: using injected ExecuteRequestProtocol id=%d", id(service))
             self.service = service

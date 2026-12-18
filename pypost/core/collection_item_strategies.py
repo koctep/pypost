@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -20,6 +21,27 @@ class CollectionItemStrategy:
 
     delete: DeleteHandler
     rename: RenameHandler
+
+
+def lookup_strategy(
+    action: str,
+    item_id: str,
+    item_type: str,
+    strategies: dict[str, CollectionItemStrategy] | None,
+    defaults: dict[str, CollectionItemStrategy],
+    logger: logging.Logger,
+) -> CollectionItemStrategy | None:
+    """Resolve the action using the supplied registry, even when it is empty."""
+    logger.info(f"{action}_collection_item_started item_id=%s item_type=%s", item_id, item_type)
+    mapping = defaults if strategies is None else strategies
+    strategy = mapping.get(item_type)
+    if strategy is None:
+        logger.warning(
+            f"{action}_collection_item_unsupported_type item_id=%s item_type=%s",
+            item_id,
+            item_type,
+        )
+    return strategy
 
 
 def _unpack_context(
