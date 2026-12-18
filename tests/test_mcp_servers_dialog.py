@@ -6,7 +6,7 @@ import pytest
 from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.models.models import Collection, Environment, RequestData
 from pypost.models.settings import McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -21,7 +21,7 @@ def test_server_dialog_displays_identity_state_and_bindings():
         environment_id="environment-1",
         enabled=True,
     )
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [configuration],
         status_for=lambda _id: McpServerStatus("server-1", "running"),
         save=lambda _configuration: None,
@@ -50,7 +50,7 @@ def test_server_dialog_renders_busy_port_failure_message_in_error_column_and_too
         id="server-1", port=1081, collection_id="collection-1", environment_id="environment-1"
     )
     bind_error = "server-1 on port 1081: [Errno 98] Address already in use"
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [configuration],
         status_for=lambda _id: McpServerStatus("server-1", "failed", bind_error),
         save=lambda _configuration: None,
@@ -71,7 +71,7 @@ def test_server_dialog_renders_busy_port_failure_message_in_error_column_and_too
 
 @pytest.mark.usefixtures("qapp")
 def test_editor_requires_collection_and_environment():
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[],
         environments=[],
         configuration=None,
@@ -89,7 +89,7 @@ def test_editor_requires_collection_and_environment():
 @pytest.mark.usefixtures("qapp")
 def test_legacy_conversion_preselects_legacy_environment():
     legacy = Environment(id="legacy-env", name="Legacy", enable_mcp=True)
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="collection-1", name="Jira")],
         environments=[legacy],
         configuration=None,
@@ -111,7 +111,7 @@ def test_server_dialog_routes_start_and_stop_by_selected_server_id():
         id="server-1", port=1081, collection_id="collection-1", environment_id="environment-1"
     )
     started, stopped = [], []
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [configuration],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _configuration: None,
@@ -136,7 +136,7 @@ def test_server_dialog_routes_start_and_stop_by_selected_server_id():
 
 @pytest.mark.usefixtures("qapp")
 def test_server_dialog_surfaces_duplicate_port_validation_error():
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _configuration: (_ for _ in ()).throw(
@@ -182,7 +182,7 @@ def test_server_dialog_shows_tools_from_the_selected_collection_only():
     configuration = McpServerConfiguration(
         id="server-1", port=1081, collection_id="collection-1", environment_id="environment-1"
     )
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [configuration],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _configuration: None,
@@ -211,7 +211,7 @@ def test_server_dialog_observability_logging(caplog: pytest.LogCaptureFixture) -
     """Ensure McpServersDialog logs configuration additions without leaking secrets."""
     with caplog.at_level(logging.INFO, logger="pypost.ui.dialogs.mcp_servers_dialog"):
         saved = []
-        dialog = McpServersDialog(
+        dialog = make_servers_dialog(
             configurations=lambda: [],
             status_for=lambda _id: McpServerStatus(_id, "stopped"),
             save=saved.append,

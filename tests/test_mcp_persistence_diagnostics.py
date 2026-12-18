@@ -15,7 +15,6 @@ from pypost.core.local_overlay_manager import LocalOverlayManager
 from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog
 from pypost.ui.mcp_persistence_transaction import (
     McpPersistenceError,
     classify_persistence_exception,
@@ -26,6 +25,7 @@ from pypost.ui.mcp_server_controller import (
     McpServerSettingsController,
     RollbackResult,
 )
+from tests.helpers.mcp_dialogs import make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -311,7 +311,7 @@ def test_dialog_edit_handles_primary_and_rollback_errors_safely(
             rollback_failed=True,
         )
 
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [proxy_cfg],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=fail_edit,

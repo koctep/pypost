@@ -2625,10 +2625,26 @@ Dedicated unit test modules cover the decoupled MCP presentation and lifecycle l
   create/update persist flows, and lifecycle start/stop/remove operations.
 - `tests/test_mcp_controls_presenter.py`: unit tests for `McpControlsPresenter`,
   validating widget attachment, warning on missing controller, info log emission
-  `mcp_servers_dialog_opened` with server count, 13 injected callables contract to
-  `McpServersDialog`, activity dialog lifecycle, and legacy environment selection.
+  `mcp_servers_dialog_opened` with server count, the grouped inputs passed to
+  `McpServersDialog` (`operations`, `workspace`, `legacy`) and what the workspace and legacy
+  providers return, activity dialog lifecycle, and legacy environment selection.
 
 Both modules define module-level 30s timeouts (`pytestmark = pytest.mark.timeout(30)`).
+
+Tests build the server list and the server editor with `make_servers_dialog` and
+`make_server_editor` from `tests/helpers/mcp_dialogs.py`. They take flat names such as
+`collections` or `legacy_port` and sort them into the input groups. An unknown name raises
+`TypeError`. Only supplied names are forwarded, so production defaults stay under test. When you
+add a field to an input group, add its flat name to the field table in the helper.
+
+Two modules guard the constructors:
+
+- `tests/test_mcp_dialog_dependencies.py`: allows at most seven inputs per constructor and no
+  `*args` or `**kwargs`.
+- `tests/test_mcp_dialog_wiring.py`: checks that Add and Edit pass current workspace items, live
+  providers, creators and services to the editor, that Start, Stop, Remove and Activity each
+  reach only their own callback, and that the legacy button preselects its environment, host
+  and port.
 
 ### WebSocket test strategy and mock server fixture (PYPOST-1129 / PYPOST-1138)
 

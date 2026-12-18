@@ -31,8 +31,9 @@ from pypost.core.local_overlay_manager import LocalOverlayManager
 from pypost.core.mcp_server_registry import MCPServerRegistry, McpServerStatus
 from pypost.models.collection_variable import CollectionVariable
 from pypost.models.models import Collection, Environment
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
+from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor
 from pypost.ui.mcp_server_controller import McpServerSettingsController
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -83,7 +84,7 @@ def _create_editor(
     server_type: str = "local",
     collection_source: str = "library",
 ) -> _McpServerEditor:
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="ws-col", name="Workspace Col")],
         environments=[Environment(id="dev-env", name="Dev Env")],
         configuration=None,
@@ -376,7 +377,7 @@ def test_save_persists_overlay_to_local_library_overlay(tmp_path: Path, qapp):
     )
 
     saved_payloads = []
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _cfg: None,

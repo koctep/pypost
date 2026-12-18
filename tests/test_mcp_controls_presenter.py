@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtWidgets import QWidget
 
 from pypost.core.mcp_activity_log import McpActivityEntry
-from pypost.models.models import Environment
+from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
 from pypost.ui.presenters.mcp_controls_presenter import (
     McpControlsPresenter,
@@ -68,6 +68,8 @@ def test_open_mcp_servers_with_controller_logs_info_and_constructs_dialog(qapp, 
     metrics = MagicMock()
     library_service = MagicMock()
     env = Environment(id="env-1", name="Env 1", enable_mcp=True)
+    source_environments = [env]
+    collection = Collection(id="col-1", name="Collection 1")
 
     controller = MagicMock(spec=McpServerController)
     configs = [
@@ -92,8 +94,8 @@ def test_open_mcp_servers_with_controller_logs_info_and_constructs_dialog(qapp, 
     presenter = McpControlsPresenter(
         mcp_manager=manager,
         settings_provider=lambda: settings,
-        get_collections=lambda: [],
-        get_environments=lambda: [env],
+        get_collections=lambda: [collection],
+        get_environments=lambda: source_environments,
         current_environment=lambda: env,
         metrics=metrics,
         dialog_parent=parent,
@@ -117,20 +119,25 @@ def test_open_mcp_servers_with_controller_logs_info_and_constructs_dialog(qapp, 
         mock_dialog_cls.assert_called_once()
         _, kwargs = mock_dialog_cls.call_args
 
-        # Verify all 13 injected callables/dependencies
-        assert kwargs["configurations"] == controller.mcp_server_configurations
-        assert kwargs["status_for"] == controller.mcp_server_status
-        assert kwargs["save"] == controller.upsert_mcp_server
-        assert kwargs["save_library"] == controller.save_library_server
-        assert kwargs["remove"] == controller.remove_mcp_server
-        assert kwargs["start"] == controller.start_mcp_server
-        assert kwargs["stop"] == controller.stop_mcp_server
-        assert kwargs["activity"] == controller.mcp_server_activity
-        assert callable(kwargs["collections"])
-        assert callable(kwargs["environments"])
-        assert callable(kwargs["legacy_environment"])
-        assert kwargs["legacy_host"] == "127.0.0.1"
-        assert kwargs["legacy_port"] == 9080
+        # Verify the injected callables and dependencies, by group
+        operations, workspace = kwargs["operations"], kwargs["workspace"]
+        legacy = kwargs["legacy"]
+        assert operations.configurations == controller.mcp_server_configurations
+        assert operations.status_for == controller.mcp_server_status
+        assert operations.save == controller.upsert_mcp_server
+        assert operations.save_library == controller.save_library_server
+        assert operations.remove == controller.remove_mcp_server
+        assert operations.start == controller.start_mcp_server
+        assert operations.stop == controller.stop_mcp_server
+        assert operations.activity == controller.mcp_server_activity
+        assert workspace.collections() == [collection]
+        environments = workspace.environments()
+        assert isinstance(environments, list)
+        assert environments == [env]
+        assert environments is not source_environments
+        assert legacy.environment() is env
+        assert legacy.host == "127.0.0.1"
+        assert legacy.port == 9080
         assert kwargs["library_service"] == library_service
         assert kwargs["parent"] == parent
 

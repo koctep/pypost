@@ -28,7 +28,7 @@
 | `pypost/ui/mcp_server_controller.py` | — | 482 | 795 |
 | `pypost/ui/presenters/collections_presenter.py` | — | 479 | 535 |
 | `pypost/ui/presenters/env_presenter.py` | — | 406 | 482 |
-| `pypost/ui/presenters/mcp_controls_presenter.py` | — | 384 | 407 |
+| `pypost/ui/presenters/mcp_controls_presenter.py` | — | 391 | 407 |
 | `pypost/ui/presenters/tabs_presenter.py` | — | 1095 | 1165 |
 | `pypost/ui/widgets/mixins.py` | — | 396 | 411 |
 

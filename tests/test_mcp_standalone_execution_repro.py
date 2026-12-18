@@ -24,7 +24,7 @@ from pypost.models.collection_variable import CollectionVariable
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.models import Collection, RequestData
 from pypost.models.settings import McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 from tests.helpers.port_allocation import allocate_tcp_port
 
 pytestmark = pytest.mark.timeout(30)
@@ -283,7 +283,7 @@ def test_mcp_server_editor_ui_standalone_workflow(qapp, tmp_path: Path):
     """Assert _McpServerEditor hides environment row and saves without environment."""
     service, selection = _create_test_library(tmp_path)
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[],
         environments=[],
         configuration=None,
@@ -333,7 +333,7 @@ def test_mcp_servers_dialog_table_renders_none_environment(qapp, tmp_path: Path)
         enabled=False,
     )
 
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [config],
         status_for=lambda _id: McpServerStatus("standalone-row", "stopped"),
         save=lambda _config: None,
