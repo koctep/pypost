@@ -16,7 +16,11 @@ from pypost.models.models import Collection, RequestData
 from pypost.models.mcp_client import McpClientConnection
 from pypost.models.websocket import WebSocketConnection
 from pypost.ui.delegates.collection_item_rename_delegate import CollectionItemRenameDelegate
-from pypost.ui.presenters.collection_tree_actions import CollectionTreeActions
+from pypost.ui.presenters.collection_tree_actions import (
+    CollectionTreeActions,
+    TreeEvents,
+    TreeOperations,
+)
 from tests.helpers.qt_item_view import detach_item_view_model
 
 _QMENU_PATCH = "pypost.ui.presenters.collection_tree_actions.QMenu"
@@ -339,15 +343,19 @@ def build_isolated_tree_actions(
         harness.model,
         harness.request_manager,
         harness.metrics,
-        find_item=harness.find_item,
-        remove_item=harness.remove_item,
-        refresh_tree=harness.refresh_tree,
-        restore_tree_state=harness.restore_tree_state,
-        emit_collections_changed=harness.emit_collections_changed,
-        emit_request_renamed=harness.emit_request_renamed,
-        emit_requests_deleted=harness.emit_requests_deleted,
-        emit_open_isolated_tab=harness.emit_open_isolated_tab,
-        export_collection=harness.export_collection,
+        operations=TreeOperations(
+            find_item=harness.find_item,
+            remove_item=harness.remove_item,
+            refresh_tree=harness.refresh_tree,
+            restore_tree_state=harness.restore_tree_state,
+            export_collection=harness.export_collection,
+        ),
+        events=TreeEvents(
+            emit_collections_changed=harness.emit_collections_changed,
+            emit_request_renamed=harness.emit_request_renamed,
+            emit_requests_deleted=harness.emit_requests_deleted,
+            emit_open_isolated_tab=harness.emit_open_isolated_tab,
+        ),
     )
     if with_rename_delegate:
         wire_rename_delegate(harness)

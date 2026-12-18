@@ -31,6 +31,14 @@ class TestCollectionsPresenter(unittest.TestCase):
         metrics = FakeMetrics()
         return CollectionsPresenter(rm, sm, metrics, icons={})
 
+    def test_import_ownership_without_library_services(self):
+        presenter = self._make_presenter()
+        actions = presenter._import_actions
+        self.assertIs(actions.parent(), presenter)
+        self.assertIs(actions._parent, presenter.panel)
+        self.assertIsNone(actions._library_manager)
+        self.assertIsNone(actions._library_import_service)
+
     def test_load_collections_populates_model(self):
         col = make_collection("c1", "My API")
         presenter = self._make_presenter([col])

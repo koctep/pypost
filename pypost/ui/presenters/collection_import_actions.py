@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -78,6 +79,31 @@ _LIBRARY_IMPORT_OPERATION = "collection_import_library"
 _LIBRARY_REFRESH_OPERATION = "collection_import_refresh"
 
 
+@dataclass(frozen=True, kw_only=True)
+class ImportCallbacks:
+    read_import_file: ReadImportFile
+    refresh_tree: Callable[[], None]
+    restore_tree_state: Callable[[], None]
+    emit_collections_changed: Callable[[], None]
+    show_status: Callable[[str], None] | None = None
+    clear_status: Callable[[], None] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImportLibrary:
+    library_manager: LibraryManagerProtocol | None = None
+    library_import_service: object | None = None
+    library_selector: Callable[[QWidget, list[object]], list[object] | None] | None = None
+    library_mode_selector: Callable[[QWidget], object | None] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImportRuntime:
+    metrics: MetricsTrackerProtocol | None = None
+    lifecycle_policy: CollectionImportLifecyclePolicy | None = None
+    clock: Clock | None = None
+
+
 class CollectionImportActions(QObject):
     """Runs one Import Collection interaction end to end."""
 
@@ -86,42 +112,31 @@ class CollectionImportActions(QObject):
         parent_widget: QWidget,
         request_manager: RequestManager,
         *,
-        read_import_file: ReadImportFile,
-        refresh_tree: Callable[[], None],
-        restore_tree_state: Callable[[], None],
-        emit_collections_changed: Callable[[], None],
-        show_status: Callable[[str], None] | None = None,
-        clear_status: Callable[[], None] | None = None,
-        metrics: MetricsTrackerProtocol | None = None,
-        library_manager: LibraryManagerProtocol | None = None,
-        library_import_service: object | None = None,
-        library_selector: Callable[[QWidget, list[object]], list[object] | None]
-        | None = None,
-        library_mode_selector: Callable[[QWidget], object | None] | None = None,
+        callbacks: ImportCallbacks,
+        library: ImportLibrary = ImportLibrary(),
+        runtime: ImportRuntime = ImportRuntime(),
         parent: QObject | None = None,
-        lifecycle_policy: CollectionImportLifecyclePolicy | None = None,
-        clock: Clock | None = None,
     ) -> None:
         super().__init__(parent)
         self._policy = (
             DEFAULT_COLLECTION_IMPORT_LIFECYCLE_POLICY
-            if lifecycle_policy is None
-            else lifecycle_policy
+            if runtime.lifecycle_policy is None
+            else runtime.lifecycle_policy
         )
-        self._clock: Clock = time.monotonic if clock is None else clock
+        self._clock: Clock = time.monotonic if runtime.clock is None else runtime.clock
         self._parent = parent_widget
         self._request_manager = request_manager
-        self._read_import_file = read_import_file
-        self._refresh_tree = refresh_tree
-        self._restore_tree_state = restore_tree_state
-        self._emit_collections_changed = emit_collections_changed
-        self._show_status = show_status
-        self._clear_status = clear_status
-        self._metrics = resolve_metrics(metrics)
-        self._library_manager = library_manager
-        self._library_import_service = library_import_service
-        self._library_selector = library_selector
-        self._library_mode_selector = library_mode_selector
+        self._read_import_file = callbacks.read_import_file
+        self._refresh_tree = callbacks.refresh_tree
+        self._restore_tree_state = callbacks.restore_tree_state
+        self._emit_collections_changed = callbacks.emit_collections_changed
+        self._show_status = callbacks.show_status
+        self._clear_status = callbacks.clear_status
+        self._metrics = resolve_metrics(runtime.metrics)
+        self._library_manager = library.library_manager
+        self._library_import_service = library.library_import_service
+        self._library_selector = library.library_selector
+        self._library_mode_selector = library.library_mode_selector
         self._worker: CollectionImportParseWorker | None = None
         self._library_worker: LibraryOperationWorker | None = None
         self._state: CollectionImportState = CollectionImportState.IDLE

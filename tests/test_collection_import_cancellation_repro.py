@@ -47,7 +47,10 @@ from pypost.core.qt.collection_import_parse_worker import (
     ReadImportFile,
 )
 from pypost.models.models import Collection
-from pypost.ui.presenters.collection_import_actions import CollectionImportActions
+from pypost.ui.presenters.collection_import_actions import (
+    CollectionImportActions,
+    ImportCallbacks,
+)
 from tests.helpers.collections_tree import FakeRequestManager
 from tests.helpers.process_until import process_until
 
@@ -248,10 +251,12 @@ def test_teardown_worker_stops_after_interruption(
     actions = CollectionImportActions(
         parent,
         FakeRequestManager([]),
-        read_import_file=reader,
-        refresh_tree=lambda: None,
-        restore_tree_state=lambda: None,
-        emit_collections_changed=lambda: None,
+        callbacks=ImportCallbacks(
+            read_import_file=reader,
+            refresh_tree=lambda: None,
+            restore_tree_state=lambda: None,
+            emit_collections_changed=lambda: None,
+        ),
     )
     worker: CollectionImportParseWorker | None = None
     worker_finished = threading.Event()
@@ -321,10 +326,12 @@ def test_default_teardown_requests_interruption_before_wait_and_discards_result(
     actions = CollectionImportActions(
         parent,
         FakeRequestManager([]),
-        read_import_file=reader,
-        refresh_tree=refresh_tree,
-        restore_tree_state=restore_tree_state,
-        emit_collections_changed=emit_collections_changed,
+        callbacks=ImportCallbacks(
+            read_import_file=reader,
+            refresh_tree=refresh_tree,
+            restore_tree_state=restore_tree_state,
+            emit_collections_changed=emit_collections_changed,
+        ),
     )
     worker: CollectionImportParseWorker | None = None
     worker_finished = threading.Event()
@@ -428,10 +435,12 @@ def test_teardown_pre_start_interruption_applies_nothing(qapp: QApplication) -> 
     actions = CollectionImportActions(
         parent,
         manager,
-        read_import_file=reader,
-        refresh_tree=refresh_tree,
-        restore_tree_state=restore_tree_state,
-        emit_collections_changed=emit_collections_changed,
+        callbacks=ImportCallbacks(
+            read_import_file=reader,
+            refresh_tree=refresh_tree,
+            restore_tree_state=restore_tree_state,
+            emit_collections_changed=emit_collections_changed,
+        ),
     )
     started: CollectionImportParseWorker | None = None
     worker_finished = threading.Event()
@@ -497,10 +506,12 @@ def test_final_publication_guard_discards_result_after_last_checkpoint(
     actions = CollectionImportActions(
         parent,
         FakeRequestManager([]),
-        read_import_file=reader,
-        refresh_tree=MagicMock(),
-        restore_tree_state=MagicMock(),
-        emit_collections_changed=MagicMock(),
+        callbacks=ImportCallbacks(
+            read_import_file=reader,
+            refresh_tree=MagicMock(),
+            restore_tree_state=MagicMock(),
+            emit_collections_changed=MagicMock(),
+        ),
     )
     worker: CollectionImportParseWorker | None = None
     worker_finished = threading.Event()

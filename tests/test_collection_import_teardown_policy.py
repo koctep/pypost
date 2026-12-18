@@ -18,7 +18,11 @@ from pypost.core.collection_import_lifecycle_policy import CollectionImportLifec
 from pypost.core.collection_import_state import CollectionImportState
 from pypost.core.metrics_registry import MetricsRegistry
 from pypost.models.models import Collection
-from pypost.ui.presenters.collection_import_actions import CollectionImportActions
+from pypost.ui.presenters.collection_import_actions import (
+    CollectionImportActions,
+    ImportCallbacks,
+    ImportRuntime,
+)
 from pypost.ui.presenters.collections_presenter import CollectionsPresenter
 from tests.helpers.collections_tree import (
     FakeMetrics,
@@ -96,11 +100,13 @@ def _make_actions(parent: QWidget, **extra: Any) -> CollectionImportActions:
     return CollectionImportActions(
         parent,
         FakeRequestManager([]),
-        read_import_file=_unused_reader,
-        refresh_tree=lambda: None,
-        restore_tree_state=lambda: None,
-        emit_collections_changed=lambda: None,
-        **extra,
+        callbacks=ImportCallbacks(
+            read_import_file=_unused_reader,
+            refresh_tree=lambda: None,
+            restore_tree_state=lambda: None,
+            emit_collections_changed=lambda: None,
+        ),
+        runtime=ImportRuntime(**extra),
     )
 
 

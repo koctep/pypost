@@ -241,10 +241,8 @@ collaborator annotations and `getattr` lookups with a structural `typing.Protoco
   `self.library_manager.list_connections` and `self.library_manager.get_connection` directly
   through `call_with_cancellation_token(...)` instead of `getattr(..., None)`, preserving runtime
   compatibility with legacy test doubles that omit `cancellation_token`.
-- **Presenter wiring**: `CollectionImportActions.__init__`
-  (`pypost/ui/presenters/collection_import_actions.py`) and `CollectionsPresenter.__init__`
-  (`pypost/ui/presenters/collections_presenter.py`) accept
-  `library_manager: LibraryManagerProtocol | None = None`.
+- **Presenter wiring** — `CollectionsPresenter` accepts an optional `LibraryManagerProtocol`
+  and forwards it to `CollectionImportActions` through `ImportLibrary.library_manager`.
 - **Contract test**: Verified in `tests/test_library_manager_protocol_repro.py`.
 
 ### Single-pass connection lookup and disconnection error contract (PYPOST-1519)
@@ -672,7 +670,7 @@ is a documented contract checked by the slow latency module, not a runtime check
 
 #### Constructor parameters and presenter delegation
 
-`CollectionImportActions.__init__` takes two keyword-only parameters (after `parent`):
+Use `runtime=ImportRuntime(...)` to override the following lifecycle settings.
 
 - `lifecycle_policy: CollectionImportLifecyclePolicy | None = None` — `None` uses
   `DEFAULT_COLLECTION_IMPORT_LIFECYCLE_POLICY`. Read it back with the `lifecycle_policy` property.
@@ -1172,12 +1170,16 @@ without the callback. For a single-argument function, its body does not execute.
   with `collection_import_skipped reason=teardown` (PYPOST-1321). While busy without a
   teardown fence, still skips with `reason=busy`.
 
-Constructor DI (beyond the original refresh/emit hooks): optional `show_status` /
-`clear_status` for the preparing message; `read_import_file: ReadImportFile` for the worker.
-Supply a reader meeting the protocol above, including its checkpoint and exception obligations.
-Keyword-only `lifecycle_policy: CollectionImportLifecyclePolicy | None = None` (default policy)
-and `clock: Clock | None = None` (`time.monotonic`; test seam for the teardown deadline) were
-added by PYPOST-1264.
+Pass the dialog widget and request manager directly. Use `parent=self` in the presenter
+so it owns the handler while the panel anchors dialogs. Use these keyword arguments
+from `pypost.ui.presenters.collection_import_actions` for the remaining inputs.
+
+- `callbacks=ImportCallbacks(...)` requires a reader following the protocol above,
+  tree refresh, state restoration and change notification. Status callbacks are optional.
+- `library=ImportLibrary(...)` provides the optional manager, import service and selectors.
+  If library import is unavailable, check the manager binding. File import works without it.
+- `runtime=ImportRuntime(...)` accepts metrics, a lifecycle policy and a clock.
+  Omit it for default metrics resolution, the default policy and `time.monotonic`.
 
 ### `CollectionsPresenter.wait_import_idle(timeout_ms: int | None = None) -> bool`
 
@@ -1739,8 +1741,8 @@ policy values, not a user setting or environment variable (see
   running after the idle wait, both the file final join (P2) and the library final join (P3)
   get `min(final_join_ms, remaining)` (100 ms at most each). `worker_finish_join_ms` (100 ms)
   is the join on the normal `finished` path and is not capped.
-- Code that needs other limits passes a `CollectionImportLifecyclePolicy` as the keyword-only
-  `lifecycle_policy` constructor argument of `CollectionImportActions`.
+- To set other limits, pass `runtime=ImportRuntime(lifecycle_policy=policy)` to
+  `CollectionImportActions`.
 
 These are lifecycle bounds, not a guarantee that parsing or library I/O can be preempted mid-
 syscall. A custom reader or library call that blocks outside cancel checkpoints can cause
