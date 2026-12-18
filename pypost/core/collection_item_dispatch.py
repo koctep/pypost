@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Optional
 from pypost.core.collection_item_strategies import (
     DEFAULT_COLLECTION_ITEM_STRATEGIES,
     CollectionItemStrategy,
+    lookup_strategy,
 )
 
 if TYPE_CHECKING:
@@ -31,17 +32,10 @@ def delete_collection_item(
     strategies: Optional[dict[str, CollectionItemStrategy]] = None,
 ) -> bool:
     """Deletes a collection item by type using strategy dispatch."""
-    logger.info("delete_collection_item_started item_id=%s item_type=%s", item_id, item_type)
-    strategy_map = (
-        strategies if strategies is not None else DEFAULT_COLLECTION_ITEM_STRATEGIES
+    strategy = lookup_strategy(
+        "delete", item_id, item_type, strategies, DEFAULT_COLLECTION_ITEM_STRATEGIES, logger
     )
-    strategy = strategy_map.get(item_type)
     if strategy is None:
-        logger.warning(
-            "delete_collection_item_unsupported_type item_id=%s item_type=%s",
-            item_id,
-            item_type,
-        )
         return False
     success = strategy.delete(context, item_id)
     logger.info(
@@ -61,17 +55,10 @@ def rename_collection_item(
     strategies: Optional[dict[str, CollectionItemStrategy]] = None,
 ) -> bool:
     """Renames a collection item by type using strategy dispatch."""
-    logger.info("rename_collection_item_started item_id=%s item_type=%s", item_id, item_type)
-    strategy_map = (
-        strategies if strategies is not None else DEFAULT_COLLECTION_ITEM_STRATEGIES
+    strategy = lookup_strategy(
+        "rename", item_id, item_type, strategies, DEFAULT_COLLECTION_ITEM_STRATEGIES, logger
     )
-    strategy = strategy_map.get(item_type)
     if strategy is None:
-        logger.warning(
-            "rename_collection_item_unsupported_type item_id=%s item_type=%s",
-            item_id,
-            item_type,
-        )
         return False
     success = strategy.rename(context, item_id, new_name)
     logger.info(

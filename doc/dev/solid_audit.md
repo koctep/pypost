@@ -83,6 +83,31 @@ make test PYTEST_ARGS='tests/test_solid_audit_baseline.py -v'
 Use `--json PATH` on `scripts/audit_baseline_metrics.py` when a machine-readable measurement
 report is needed. With no output flag, the command prints the canonical Markdown to stdout.
 
+### Six modules with a 10% reserve (PYPOST-1749)
+
+The following modules must stay at or below 90% of their current cap. The
+headroom test also rejects removal or increases of these caps. Callers keep
+the original imports. Each helper lives beside its caller.
+
+| Caller | Helper module | Responsibility |
+| --- | --- | --- |
+| `collection_item_dispatch` | `collection_item_strategies` | Resolve rename and delete handlers |
+| `qt/worker` | `qt/worker_diagnostics` | Log injected dependencies |
+| `collections_presenter` | `collection_tree_incremental` | Insert saved items and restore expansion |
+| `template_service` | `template_service_render` | Check strict conversions in one cached render |
+| `mcp_server_impl` | `mcp_tool_result` | Format and sanitize tool responses |
+| `websocket_registry` | `websocket_lookup` | Look up requests before WebSocket profiles |
+
+Use the checks below after editing a monitored file. If only the reserve check
+fails, move related work to the appropriate helper and measure again. Refresh
+the snapshot with `make baseline-metrics` after the source changes settle,
+inspect its diff and rerun both checks.
+
+```bash
+make check-baseline-metrics
+make test PYTEST_ARGS='tests/test_module_headroom.py tests/test_solid_audit_baseline.py'
+```
+
 ### Configuration and maintenance
 
 - `FILE_CAPS` defines monitored file limits; `MAIN_WINDOW_CLASS_CAP` separately guards the

@@ -2,6 +2,11 @@ import pytest
 
 import unittest
 
+from pypost.core.collection_item_dispatch import (
+    ItemDispatchContext,
+    delete_collection_item,
+    rename_collection_item,
+)
 from pypost.core.collection_item_strategies import (
     DEFAULT_COLLECTION_ITEM_STRATEGIES,
     CollectionItemStrategy,
@@ -17,6 +22,14 @@ class CollectionItemStrategiesTests(unittest.TestCase):
     def test_default_registry_covers_collection_and_request(self):
         self.assertIn("collection", DEFAULT_COLLECTION_ITEM_STRATEGIES)
         self.assertIn("request", DEFAULT_COLLECTION_ITEM_STRATEGIES)
+
+    def test_empty_strategy_mapping_disables_default_request_actions(self):
+        context = ItemDispatchContext(RequestManager(FakeStorageManager([])))
+        with self.assertLogs("pypost.core.collection_item_dispatch", level="WARNING") as logs:
+            self.assertFalse(delete_collection_item(context, "r1", "request", {}))
+            self.assertFalse(rename_collection_item(context, "r1", "request", "New", {}))
+        self.assertIn("delete_collection_item_unsupported_type", logs.output[0])
+        self.assertIn("rename_collection_item_unsupported_type", logs.output[1])
 
     def test_custom_strategy_is_used_for_delete_and_rename(self):
         calls: list[tuple[str, str, str | None]] = []

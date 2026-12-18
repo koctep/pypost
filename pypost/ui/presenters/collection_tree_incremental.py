@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, TypeVar
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItem
 
@@ -9,10 +13,46 @@ from pypost.models.mcp_client import McpClientConnection
 from pypost.models.models import Collection, RequestData
 from pypost.models.websocket import WebSocketConnection
 
+if TYPE_CHECKING:
+    from pypost.ui.presenters.collections_presenter import CollectionsPresenter
+
+_Item = TypeVar("_Item", RequestData, WebSocketConnection, McpClientConnection)
+
+
+def insert_saved_item(
+    presenter: CollectionsPresenter,
+    collection_id: str,
+    item: _Item,
+    make_item: Callable[[_Item], QStandardItem],
+    kind: str,
+    logger: logging.Logger,
+) -> bool:
+    """Append a saved child, or insert its collection if it is missing from the view."""
+    id_field = {"request": "request_id", "websocket": "ws_id", "mcp_client": "profile_id"}[kind]
+    col_item = presenter._find_collection_item(collection_id, "collection")
+    if col_item is None:
+        collection = presenter.collection_by_id(collection_id)
+        if collection is not None:
+            return presenter._insert_collection_into_tree(collection)
+        logger.warning(
+            f"add_saved_{kind}_to_tree_failed reason=collection_not_found"
+            f" collection_id=%s {id_field}=%s",
+            collection_id,
+            item.id,
+        )
+        return False
+
+    col_item.appendRow(make_item(item))
+    presenter._expand_collection_if_saved(collection_id, col_item)
+    logger.info(
+        f"add_saved_{kind}_to_tree_completed collection_id=%s {id_field}=%s",
+        collection_id,
+        item.id,
+    )
+    return True
+
 
 def log_tree_refresh(collection_count: int, request_count: int, *, incremental: bool) -> None:
-    import logging
-
     logger = logging.getLogger(__name__)
     event = "refresh_tree_incremental" if incremental else "refresh_tree_completed"
     logger.info(
