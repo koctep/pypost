@@ -161,7 +161,7 @@ class QtWebSocketTransport(WebSocketTransport):
         self._local_close_requested = True
         try:
             close_code = QWebSocketProtocol.CloseCode(code)
-        except Exception:
+        except ValueError:
             close_code = QWebSocketProtocol.CloseCode.CloseCodeNormal
         self._socket.close(close_code, reason)
 
@@ -254,24 +254,24 @@ def _usable_certificate(e: object) -> Any:
 
 
 def _certificate_fingerprint(cert: Any) -> str:
-    """Return ``SHA256:<hex>`` from ``cert.digest()``, or ``""`` on empty digest or any error."""
+    """Return a SHA256 fingerprint or an empty string for invalid or deleted data."""
     fingerprint = ""
     try:
         digest_hex = cert.digest().toHex().data().decode("utf-8")
         if digest_hex:
             fingerprint = f"SHA256:{digest_hex}"
-    except Exception:
+    except (RuntimeError, ValueError):
         pass
     return fingerprint
 
 
 def _certificate_expiry(cert: Any) -> Optional[datetime]:
-    """Return ``cert.expiryDate().toPython()``, or ``None`` when unavailable or on any error."""
+    """Return ``cert.expiryDate().toPython()``, or ``None`` for unavailable or invalid data."""
     expiry_date: Optional[datetime] = None
     try:
         qdt = cert.expiryDate()
         if hasattr(qdt, "toPython"):
             expiry_date = qdt.toPython()
-    except Exception:
+    except (RuntimeError, ValueError):
         pass
     return expiry_date

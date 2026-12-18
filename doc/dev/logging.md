@@ -813,7 +813,7 @@ for IPC envelope and generation-minting rules.
 | `mcp_worker_ipc_ack` | DEBUG | `instance_id`, `pid`, `correlating`, `execution_id` | `mcp_process_supervisor` |
 | `mcp_worker_ipc_error` | ERROR | `instance_id`, `pid`, `message`, `execution_id` | `mcp_process_supervisor` |
 | `mcp_worker_activity_decode_failed` | WARNING | `instance_id`, `error`, `execution_id` | `mcp_process_supervisor` |
-| `mcp_worker_activity_callback_failed` | ERROR/exception | `instance_id`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_activity_callback_failed` | ERROR | `instance_id`, `execution_id`, safe `traceback` | `mcp_process_supervisor` |
 | `mcp_worker_heartbeat_pong` | DEBUG | `instance_id`, `pid`, `latency_s`, `execution_id` | `mcp_process_supervisor` |
 | `mcp_worker_heartbeat_pong_mismatch` | WARNING | `instance_id`, `expected`, `got`, `execution_id` | `mcp_process_supervisor` |
 | `mcp_worker_heartbeat_timeout` | ERROR | `instance_id`, `pid`, `timeout_s`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
@@ -824,8 +824,8 @@ for IPC envelope and generation-minting rules.
 | `mcp_worker_restart_scheduled` | INFO | `instance_id`, `attempt`, `max_retries`, `delay_s`, `exitcode` (+ `reason=heartbeat_timeout`), optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
 | `mcp_worker_restart_exhausted` | ERROR | `instance_id`, `attempts`, `max_retries`, `exitcode`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
 | `mcp_worker_restart_admission_rejected` | ERROR | `instance_id`, `reason`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
-| `mcp_worker_restart_process_start_failed` | ERROR | `instance_id`, `error`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
-| `mcp_worker_restart_start_send_failed` | ERROR | `instance_id`, `error`, `execution_id` | `mcp_process_supervisor` |
+| `mcp_worker_restart_process_start_failed` | ERROR | `instance_id`, `error`, optional `execution_id` (`execution_id_suffix`), standard traceback | `mcp_process_supervisor` |
+| `mcp_worker_restart_start_send_failed` | ERROR | `instance_id`, `error`, `execution_id`, standard traceback | `mcp_process_supervisor` |
 | `mcp_worker_restarted` | INFO | `instance_id`, `pid`, `attempt`, `max_retries`, `execution_id` | `mcp_process_supervisor` |
 | `mcp_worker_restart_cancelled` | INFO | `instance_id`, `attempt`, `reason` (`operator_stop\|supervisor_shutdown`), optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |
 | `mcp_worker_stop_requested` | INFO | `instance_id`, `pid`, `budget_s`, optional `execution_id` (`execution_id_suffix`) | `mcp_process_supervisor` |

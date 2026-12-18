@@ -433,11 +433,12 @@ the UI activity viewer (`McpActivityDialog`) behaves identically to thread mode:
      activity emissions never interleave with `ACK`, `HEARTBEAT_PONG`, or `EXITED` frames.
 4. **Supervisor dispatch (`pypost/core/mcp_process_supervisor.py`)**:
    - `McpProcessSupervisor` accepts `on_activity: Callable[[str, McpActivityEntry], None] | None = None`.
-   - When `_handle_worker_message` receives `"ACTIVITY_RECORDED"`, it verifies the worker record
-     exists, decodes `entry` via `decode_activity_entry()` (logging
-     `mcp_worker_activity_decode_failed` at `WARNING` on malformed payloads), and invokes
-     `on_activity(instance_id, entry)` outside `self._lock` (logging
-     `mcp_worker_activity_callback_failed` on callback exceptions).
+   - `_apply_ipc_message` checks the worker under the lock, then decodes outside it.
+     A decoder `TypeError`, `ValueError` or `OverflowError` produces
+     `mcp_worker_activity_decode_failed` and skips that entry.
+   - Unexpected decoder errors and failures in `on_activity(instance_id, entry)` produce
+     `mcp_worker_activity_callback_failed`. Inspect its [safe traceback](logging.md#secret-safe-tracebacks)
+     to distinguish the failing function without printing the payload. The reader continues.
 5. **Host registry & UI controller (`pypost/core/mcp_server_registry.py`, `pypost/ui/mcp_server_controller.py`)**:
    - `MCPServerRegistry` wires `on_activity=self._on_worker_activity` on its
      `McpProcessSupervisor`, appending decoded entries into a per-instance `McpActivityLog`
@@ -525,6 +526,11 @@ SIGTERM→SIGKILL path. `DEBUG_ABORT` calls `os._exit(1)` to prove peer servers 
 host survive a fatal child exit.
 
 ---
+
+Process termination tolerates `OSError` and `ValueError` from closed handles.
+Look for `mcp_worker_condemned_reap_error` if escalation fails unexpectedly.
+Closing the child pipe tolerates `OSError`. Reader shutdown also tolerates
+`TypeError` because monitor and operator cleanup can race outside the lock.
 
 ## Auto-restart policy with exponential backoff (PYPOST-1466)
 
@@ -648,6 +654,10 @@ fields (`instance_id`, `pid`, `port`, `attempt`, `attempts`, `max_retries`, `del
 
 All events strictly omit sensitive data: variable maps, resolved tokens, headers, upstream URLs,
 and tool parameter schemas are never logged.
+
+For process start or START send failures, inspect the [restart events](logging.md)
+for a standard traceback, then check for scheduled retry or exhaustion. Keep
+credentials out of exception text. These diagnostics require no configuration.
 
 ---
 
