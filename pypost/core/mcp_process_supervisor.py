@@ -29,6 +29,7 @@ from pypost.core.mcp_worker_ipc import (
     validate_message_version,
 )
 from pypost.core.mcp_worker_process import worker_main
+from pypost.core.safe_traceback import safe_traceback
 from pypost.models.settings import (
     McpHeartbeatPolicy,
     McpResourceLimitsPolicy,
@@ -120,7 +121,7 @@ class _WorkerRecord:
 
 
 def _escalate_kill(process: Any) -> None:
-    """Terminate, then kill, a condemned worker process; any error is swallowed."""
+    """Terminate, then kill, a condemned worker process unless already closed."""
     try:
         if process.is_alive():
             process.terminate()
@@ -128,7 +129,7 @@ def _escalate_kill(process: Any) -> None:
             if process.is_alive():
                 process.kill()
                 process.join(timeout=0.2)
-    except Exception:
+    except (OSError, ValueError):
         pass
 
 
@@ -189,6 +190,7 @@ def _reap_condemned(process: Any, slot: _ExitSlot, reaped: threading.Event) -> N
         if slot.log is not None:
             level, fmt, args = slot.log
             logger.log(level, fmt, *args, slot.value)
+    # Last-resort boundary: continue reaping the queue after one failure.
     except Exception:
         logger.exception(
             "mcp_worker_condemned_reap_error pid=%s", getattr(process, "pid", None)
@@ -401,7 +403,7 @@ class McpProcessSupervisor:
             # Parent owns parent_conn; close child's end in parent after start.
             try:
                 child_conn.close()
-            except Exception:
+            except OSError:
                 pass
             self._start_reader(record)
 
@@ -425,6 +427,7 @@ class McpProcessSupervisor:
         self._send(instance_id, start_msg)
         try:
             self._wait_started(instance_id, timeout=start_timeout)
+        # Last-resort boundary: stop a failed launch before re-raising.
         except Exception:
             self.stop_worker(instance_id)
             raise
@@ -612,7 +615,7 @@ class McpProcessSupervisor:
                 )
                 try:
                     process.terminate()
-                except Exception:
+                except (OSError, ValueError):
                     pass
                 remaining = max(0.0, deadline - time.monotonic())
                 process.join(timeout=max(remaining, 0.05))
@@ -626,7 +629,7 @@ class McpProcessSupervisor:
                 )
                 try:
                     process.kill()
-                except Exception:
+                except (OSError, ValueError):
                     pass
                 remaining = max(0.0, deadline - time.monotonic())
                 process.join(timeout=max(remaining, 0.05))
@@ -676,6 +679,7 @@ class McpProcessSupervisor:
         for instance_id in ids:
             try:
                 self.stop_worker(instance_id)
+            # Last-resort boundary: continue shutdown for remaining workers.
             except Exception:
                 logger.exception(
                     "mcp_supervisor_shutdown_error instance_id=%s", instance_id
@@ -746,7 +750,9 @@ class McpProcessSupervisor:
         # Closing the Pipe unblocks poll/recv so join cannot stall forever.
         try:
             record.parent_conn.close()
-        except Exception:
+        # stop_worker and _fan_out_tick close outside the lock. A double close
+        # can pass None to os.close and raise TypeError on the monitor thread.
+        except (OSError, TypeError):
             pass
         thread = record.reader_thread
         if thread is not None and thread.is_alive():
@@ -767,6 +773,7 @@ class McpProcessSupervisor:
                 message = conn.recv()
             except (EOFError, OSError, BrokenPipeError):
                 break
+            # Last-resort boundary: report reader failure before exiting.
             except Exception:
                 logger.exception(
                     "mcp_ipc_reader_error instance_id=%s", instance_id
@@ -814,25 +821,27 @@ class McpProcessSupervisor:
                 return
             activity_eid = msg_eid or record_eid
             try:
-                entry = decode_activity_entry(raw_entry)
-            except Exception as exc:
-                logger.warning(
-                    "mcp_worker_activity_decode_failed instance_id=%s "
-                    "error=%s execution_id=%s",
-                    instance_id,
-                    type(exc).__name__,
-                    execution_id_or_dash(activity_eid),
-                )
-                return
-            try:
+                try:
+                    entry = decode_activity_entry(raw_entry)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    logger.warning(
+                        "mcp_worker_activity_decode_failed instance_id=%s "
+                        "error=%s execution_id=%s",
+                        instance_id,
+                        type(exc).__name__,
+                        execution_id_or_dash(activity_eid),
+                    )
+                    return
                 with optional_execution_context(activity_eid):
                     on_activity(instance_id, entry)
-            except Exception:
-                logger.exception(
+            # Last-resort boundary: keep reading after activity dispatch fails.
+            except Exception as exc:
+                logger.error(
                     "mcp_worker_activity_callback_failed instance_id=%s "
-                    "execution_id=%s",
+                    "execution_id=%s traceback=%s",
                     instance_id,
                     execution_id_or_dash(activity_eid),
+                    safe_traceback(exc),
                 )
             return
         with self._lock:
@@ -1334,6 +1343,7 @@ class McpProcessSupervisor:
                     self._on_worker_restarting(
                         instance_id, attempt, delay_s, exit_slot.value
                     )
+                # Last-resort boundary: keep notifying other workers.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_restarting_callback_error "
@@ -1347,6 +1357,7 @@ class McpProcessSupervisor:
             if self._on_unexpected_exit is not None:
                 try:
                     self._on_unexpected_exit(instance_id, exit_slot.value)
+                # Last-resort boundary: keep exit notifications running.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_unexpected_exit_callback_error "
@@ -1380,6 +1391,7 @@ class McpProcessSupervisor:
             if self._on_unexpected_exit is not None:
                 try:
                     self._on_unexpected_exit(instance_id, None)
+                # Last-resort boundary: isolate exit callback after rejection.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_unexpected_exit_callback_error"
@@ -1409,6 +1421,7 @@ class McpProcessSupervisor:
         )
         try:
             self._send(instance_id, start_msg)
+        # Last-resort boundary: resolve restart state after send failure.
         except Exception as exc:
             logger.error(
                 "mcp_worker_restart_start_send_failed instance_id=%s error=%s "
@@ -1416,6 +1429,7 @@ class McpProcessSupervisor:
                 instance_id,
                 exc,
                 execution_id_or_dash(restart_eid),
+                exc_info=True,
             )
             self._handle_restart_failure(record, str(exc), None)
             return
@@ -1472,6 +1486,7 @@ class McpProcessSupervisor:
             if self._on_worker_restarted is not None:
                 try:
                     self._on_worker_restarted(instance_id, attempt)
+                # Last-resort boundary: preserve restart after callback failure.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_worker_restarted_callback_error "
@@ -1507,6 +1522,7 @@ class McpProcessSupervisor:
             record.started_event.clear()
             try:
                 process.start()
+            # Last-resort boundary: resolve restart state after start failure.
             except Exception as exc:
                 logger.error(
                     "mcp_worker_restart_process_start_failed instance_id=%s "
@@ -1514,6 +1530,7 @@ class McpProcessSupervisor:
                     instance_id,
                     exc,
                     execution_id_suffix(record.execution_id),
+                    exc_info=True,
                 )
                 start_error = str(exc)
             else:
@@ -1531,7 +1548,7 @@ class McpProcessSupervisor:
                 )
                 try:
                     child_conn.close()
-                except Exception:
+                except OSError:
                     pass
                 self._start_reader(record)
                 return True
@@ -1591,6 +1608,7 @@ class McpProcessSupervisor:
                     self._on_worker_restarting(
                         instance_id, attempt, delay_s, exitcode
                     )
+                # Last-resort boundary: protect scheduled retry from callbacks.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_restarting_callback_error"
@@ -1599,6 +1617,7 @@ class McpProcessSupervisor:
             if self._on_unexpected_exit is not None:
                 try:
                     self._on_unexpected_exit(instance_id, exitcode)
+                # Last-resort boundary: isolate exit notification failures.
                 except Exception:
                     logger.exception(
                         "mcp_supervisor_unexpected_exit_callback_error"

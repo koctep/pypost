@@ -212,6 +212,14 @@ class TlsCertificateError:
   [PYPOST-1730](https://pypost.atlassian.net/browse/PYPOST-1730).
 - **`expiry_date`**: Expiration `datetime` from `QSslCertificate.expiryDate()`.
 
+When certificate fields are missing, check the Qt object lifetime and input
+values. `QtWebSocketTransport` handles `RuntimeError` and `ValueError` independently
+for each field, returning an empty fingerprint or `None` for expiry. Other errors
+propagate. This fallback leaves certificate verification unchanged.
+
+For `close(code, reason)`, only a `ValueError` converting the code selects
+`CloseCodeNormal`. Neither fallback requires configuration.
+
 #### `TlsDiagnosticReport`
 
 ```python

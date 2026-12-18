@@ -9,6 +9,8 @@ pytestmark = pytest.mark.timeout(60)
 
 PACKAGE = Path(__file__).resolve().parents[1] / "pypost"
 LIMITS = {
+    "core/mcp_process_supervisor.py": 13,
+    "core/qt/websocket_transport.py": 0,
     "ui/mcp_persistence_transaction.py": 10,
 }
 

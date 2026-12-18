@@ -1,9 +1,8 @@
 """Characterization tests for ``QtWebSocketTransport._on_ssl_errors`` (PYPOST-1719, FR-10).
 
-These tests pin the behaviour of the TLS-error slot at ``c0ac2d63`` before its parsing-helper
-split. They PASS on the original code and must keep passing, unchanged, after Step 4:
-passthrough identity, message and code classification (``error()`` precedence, heuristic
-order), certificate details and the two broad catches with their exact ``try`` extents, read
+PYPOST-1757 narrows the certificate fallbacks to invalid values and deleted Qt objects.
+These tests preserve passthrough identity, message and code classification (error precedence,
+order), certificate details and the two typed catches with their exact ``try`` extents, read
 order and count, propagating exceptions, the single WARNING record, the forward, the
 no-listener guard and the double ``_listener`` read. They drive only the slot, through a real
 ``QtWebSocketTransport`` and plain duck-typed fakes (no TLS server).
@@ -13,10 +12,12 @@ Case IDs CH-1..CH-16 follow ``ai-tasks/PYPOST-1719/20-architecture.md`` § Test 
 from __future__ import annotations
 
 import logging
+from unittest.mock import Mock
 from typing import Any, Iterator, Optional, cast
 
 import pytest
 
+from pypost.core.qt import websocket_transport
 from pypost.core.qt.websocket_transport import QtWebSocketTransport
 from pypost.core.websocket_security_policy import TlsCertificateError
 
@@ -369,9 +370,9 @@ def _digest_variant(calls: list[str], variant: str) -> Any:
     if variant == "empty_hex":
         return _digest(calls, b"")
     if variant == "digest_raises":
-        return _Raise(_Boom("digest"))
+        return _Raise(RuntimeError("digest"))
     if variant == "tohex_raises":
-        return _obj(calls, toHex=_Raise(_Boom("toHex")))
+        return _obj(calls, toHex=_Raise(RuntimeError("toHex")))
     return _digest(calls, b"\xff\xfe")  # invalid UTF-8
 
 
@@ -396,9 +397,9 @@ def _expiry_variant(calls: list[str], variant: str) -> Any:
     if variant == "no_topython":
         return _obj(calls)
     if variant == "expirydate_raises":
-        return _Raise(_Boom("expiryDate"))
+        return _Raise(RuntimeError("expiryDate"))
     if variant == "topython_raises":
-        return _obj(calls, toPython=_Raise(_Boom("toPython")))
+        return _obj(calls, toPython=_Raise(RuntimeError("toPython")))
     return _obj(calls, toPython=_RaiseOnAccess(RuntimeError("toPython access")))
 
 
@@ -579,3 +580,37 @@ def test_ch16_listener_read_count(
         assert t.listener_reads == expected_reads
     finally:
         t.abort()
+
+
+@pytest.mark.parametrize("method", ["digest", "expiryDate"])
+@pytest.mark.parametrize("error", [ValueError, _Boom])
+def test_certificate_failure_boundary(transport, method, error):
+    calls = []
+    cert = _cert(calls, **{method: _Raise(error(method))})
+    event = _obj(calls, errorString="msg", certificate=cert)
+    if error is _Boom:
+        with pytest.raises(_Boom, match=method):
+            _parse_one(transport, event)
+    else:
+        parsed = _parse_one(transport, event)
+        if method == "digest":
+            assert parsed.certificate_fingerprint == ""
+            assert parsed.expiry_date == "EXPIRY"
+        else:
+            assert parsed.expiry_date is None
+            assert parsed.certificate_fingerprint == "SHA256:abcd"
+
+
+@pytest.mark.parametrize("error", [ValueError, _Boom])
+def test_close_code_failure_boundary(monkeypatch, error):
+    protocol = Mock()
+    protocol.CloseCode.side_effect = error
+    monkeypatch.setattr(websocket_transport, "QWebSocketProtocol", protocol)
+    transport = Mock()
+    if error is _Boom:
+        with pytest.raises(_Boom):
+            QtWebSocketTransport.close(transport, 999)
+        transport._socket.close.assert_not_called()
+    else:
+        QtWebSocketTransport.close(transport, 999)
+        transport._socket.close.assert_called_once_with(protocol.CloseCode.CloseCodeNormal, "")
