@@ -379,6 +379,24 @@ Built-in server rows:
 - **View injection**: `McpControlsPresenter._open_mcp_servers` resolves `builtin_view` from
   `controller.registry._builtin_view` and injects it into `McpServersDialog`. The dialog passes
   `builtin_view` down to `_McpServerEditor` instances during server addition and editing.
+- **Input groups**: Related constructor inputs travel in frozen dataclasses from
+  `pypost/ui/mcp_dialog_inputs.py`:
+
+  | Group | Built by | Passed to |
+  | --- | --- | --- |
+  | `McpServerOperations` | `McpControlsPresenter` | `McpServersDialog` |
+  | `McpServersWorkspace` | `McpControlsPresenter` | `McpServersDialog` |
+  | `LegacyMcpSetting` | `McpControlsPresenter` | `McpServersDialog` |
+  | `McpEditorWorkspace` | `McpServersDialog` | `_McpServerEditor` |
+  | `McpEditorDefaults` | `McpServersDialog` | `_McpServerEditor` |
+  | `McpEditorLibrary` | `McpServersDialog` | `_McpServerEditor` |
+
+  The dialog builds the editor groups on every Add or Edit. The `collections` and `environments`
+  lists are therefore fresh snapshots, while `get_collections` and `get_environments` stay live.
+  The dialog takes `library_service` and `builtin_view` as separate inputs. The editor takes
+  `configuration`, `existing_configurations` and `builtin_view` separately. Add a new input to
+  the matching group instead of adding a constructor parameter, and set a new editor input in
+  both `_add` and `_edit`.
 
 ### Editable Paired Environment Workflow (PYPOST-1354)
 

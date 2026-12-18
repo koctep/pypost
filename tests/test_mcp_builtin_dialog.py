@@ -22,11 +22,11 @@ from pypost.core.builtin_collections import BuiltinCollectionEntry, BuiltinColle
 from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
 from pypost.ui.presenters.mcp_controls_presenter import (
     McpControlsPresenter,
     McpServerController,
 )
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -73,7 +73,7 @@ def test_builtin_source_creation_and_save_blocks_without_environment(
 ) -> None:
     """Selecting Built-in requires an environment before save; save produces bundled config."""
     env = Environment(id="env-1", name="Dev Cloud")
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="ws-col", name="Workspace Col")],
         environments=[env],
         configuration=None,
@@ -148,7 +148,7 @@ def test_builtin_source_picker_and_table_read_only_marker(
     mock_builtin_view: BuiltinCollectionView,
 ) -> None:
     """Built-in collection picker items and overview table rows display '(read-only)'."""
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="ws-col", name="Workspace Col")],
         environments=[Environment(id="env-1", name="Dev Cloud")],
         configuration=None,
@@ -188,7 +188,7 @@ def test_builtin_source_picker_and_table_read_only_marker(
         collection_id=None,
         environment_id="env-1",
     )
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [builtin_config],
         status_for=lambda _id: McpServerStatus("srv-builtin", "stopped"),
         save=lambda _cfg: None,
@@ -224,7 +224,7 @@ def test_existing_workspace_and_library_flows_unaffected(
     ws_col = Collection(id="ws-1", name="My Workspace Collection")
     env = Environment(id="env-1", name="Dev Cloud")
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[ws_col],
         environments=[env],
         configuration=None,
@@ -271,7 +271,7 @@ def test_existing_workspace_and_library_flows_unaffected(
         bundled_library=False,
         environment_id="env-1",
     )
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [ws_cfg, lib_cfg],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _cfg: None,
@@ -319,7 +319,7 @@ def test_legacy_pypost_examples_row_renders_as_library(
         environment_id="env-1",
     )
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[],
         environments=[Environment(id="env-1", name="Dev Cloud")],
         configuration=legacy_cfg,
@@ -334,7 +334,7 @@ def test_legacy_pypost_examples_row_renders_as_library(
     assert editor._collection_source.currentData() != "builtin"
 
     # In McpServersDialog overview table, it renders as library, not Built-in
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [legacy_cfg],
         status_for=lambda _id: McpServerStatus("srv-legacy", "stopped"),
         save=lambda _cfg: None,
@@ -425,7 +425,7 @@ def test_editor_opens_existing_builtin_server_for_editing(
         environment_id="env-cloud",
     )
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[],
         environments=[Environment(id="env-cloud", name="Cloud Env")],
         configuration=bundled_cfg,

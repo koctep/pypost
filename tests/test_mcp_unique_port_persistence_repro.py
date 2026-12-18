@@ -11,12 +11,13 @@ from pypost.core.config_manager import ConfigManager
 from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
+from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor
 from pypost.ui.mcp_server_controller import (
     CheckedSettingsStore,
     LibraryMcpSaveTransaction,
     McpServerSettingsController,
 )
+from tests.helpers.mcp_dialogs import make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -145,7 +146,7 @@ def test_dialog_add_suggests_available_port_and_editor_rejects_duplicate_port(
 ) -> None:
     """Add dialog avoids occupied legacy_port and editor blocks duplicate-port acceptance."""
     existing = _workspace_server(instance_id="srv-workspace", host="127.0.0.1", port=1080)
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [existing],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=lambda _configuration: None,

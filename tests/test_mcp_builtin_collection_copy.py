@@ -21,9 +21,11 @@ from pypost.models.models import Collection, Environment, LibraryCollectionLink,
 from pypost.models.settings import AppSettings, McpServerConfiguration
 from pypost.models.websocket import WebSocketConnection
 from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog, _McpServerEditor
+from pypost.ui.mcp_dialog_inputs import McpEditorWorkspace, McpServersWorkspace
 from pypost.ui.presenters.collections_presenter import CollectionsPresenter
 from pypost.ui.presenters.mcp_controls_presenter import McpControlsPresenter
 from tests.helpers.collections_tree import FakeStateManager
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 COLLECTION_PATH = "collections/test.json"
@@ -123,12 +125,13 @@ def make_editor(editors, builtin, collections, callback=None, configuration=None
         default_port=1080, builtin_view=view,
     )
     if callback is not None:
-        parameters = inspect.signature(_McpServerEditor).parameters
+        assert "workspace" in inspect.signature(_McpServerEditor).parameters
+        parameters = inspect.signature(McpEditorWorkspace).parameters
         assert "create_collection" in parameters and "get_collections" in parameters, (
             "Editor must accept the canonical creation capability and live collection provider"
         )
         kwargs.update(create_collection=callback, get_collections=collections)
-    widget = _McpServerEditor(**kwargs)
+    widget = make_server_editor(**kwargs)
     editors.append(widget)
     widget._collection_source.setCurrentIndex(widget._collection_source.findData("builtin"))
     widget._environment.setCurrentIndex(widget._environment.findData("env"))
@@ -145,7 +148,7 @@ def bundled_configuration():
 
 
 def make_manager(editors, builtin, owner, configurations, save):
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: configurations,
         status_for=lambda server_id: McpServerStatus(server_id, "stopped"),
         save=save, remove=MagicMock(), start=MagicMock(), stop=MagicMock(), activity=lambda _: [],
@@ -497,9 +500,10 @@ def test_controls_and_dialog_forward_canonical_callback(owner, builtin, editors,
     controls.set_server_controller(MagicMock())
     with patch("pypost.ui.presenters.mcp_controls_presenter.McpServersDialog") as factory:
         controls._open_mcp_servers()
-        assert factory.call_args.kwargs["create_collection"] == callback
-    assert "create_collection" in inspect.signature(McpServersDialog).parameters
-    dialog = McpServersDialog(
+        assert factory.call_args.kwargs["workspace"].create_collection == callback
+    assert "workspace" in inspect.signature(McpServersDialog).parameters
+    assert "create_collection" in inspect.signature(McpServersWorkspace).parameters
+    dialog = make_servers_dialog(
         configurations=lambda: [], status_for=MagicMock(), save=MagicMock(), remove=MagicMock(),
         start=MagicMock(), stop=MagicMock(), activity=lambda _: [],
         collections=owner._request_manager.get_collections, environments=lambda: [],
@@ -510,10 +514,9 @@ def test_controls_and_dialog_forward_canonical_callback(owner, builtin, editors,
     with patch("pypost.ui.dialogs.mcp_servers_dialog._McpServerEditor") as factory:
         factory.return_value.exec.return_value = 0
         dialog._add()
-        assert factory.call_args.kwargs["create_collection"] == callback
-        assert factory.call_args.kwargs["get_collections"]() == (
-            owner._request_manager.get_collections()
-        )
+        workspace = factory.call_args.kwargs["workspace"]
+        assert workspace.create_collection == callback
+        assert workspace.get_collections() == owner._request_manager.get_collections()
 
 
 def test_main_window_installs_collections_owner_callback(qapp):

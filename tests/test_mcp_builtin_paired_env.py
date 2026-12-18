@@ -17,8 +17,8 @@ from pypost.core.predefined_library import PredefinedLibraryService
 from pypost.core.storage import StorageManager
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings
-from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor
 from pypost.ui.presenters.env_presenter import EnvPresenter
+from tests.helpers.mcp_dialogs import make_server_editor
 from tests.helpers.process_until import process_until
 
 pytestmark = pytest.mark.timeout(30)
@@ -95,7 +95,7 @@ def editor(view, environments, callback=None):
     )
     if callback is not None:
         kwargs.update(create_environment=callback, get_environments=lambda: environments)
-    result = _McpServerEditor(**kwargs)
+    result = make_server_editor(**kwargs)
     result._collection_source.setCurrentIndex(result._collection_source.findData("builtin"))
     result.show()
     return result
@@ -276,7 +276,7 @@ def test_presenter_persists_canonical_list_preserves_selection_and_wires_owner(p
     presenter.mcp_controls.set_server_controller(controller)
     with patch("pypost.ui.presenters.mcp_controls_presenter.McpServersDialog") as dialog:
         presenter.mcp_controls._open_mcp_servers()
-        callback = dialog.call_args.kwargs["create_environment"]
+        callback = dialog.call_args.kwargs["workspace"].create_environment
         assert callback == presenter.create_workspace_environment
     with patch("pypost.ui.presenters.env_presenter.EnvironmentDialog") as dialog:
         dialog.return_value.environments = presenter._environments

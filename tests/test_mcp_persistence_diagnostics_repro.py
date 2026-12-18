@@ -15,7 +15,6 @@ from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog
 from pypost.ui.mcp_server_controller import (
     CheckedSettingsStore,
     ConfigManagerSettingsStore,
@@ -23,6 +22,7 @@ from pypost.ui.mcp_server_controller import (
     McpServerSettingsController,
     RollbackResult,
 )
+from tests.helpers.mcp_dialogs import make_servers_dialog
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -394,7 +394,7 @@ def test_dialog_displays_distinct_safe_messages_for_primary_and_rollback_failure
             "because file permissions denied write access. Your previous settings were preserved."
         )
 
-    dialog_primary = McpServersDialog(
+    dialog_primary = make_servers_dialog(
         configurations=lambda: [],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=save_primary_failure,
@@ -417,7 +417,7 @@ def test_dialog_displays_distinct_safe_messages_for_primary_and_rollback_failure
             "and automatic rollback also failed at stage 'rollback_settings'."
         )
 
-    dialog_rollback = McpServersDialog(
+    dialog_rollback = make_servers_dialog(
         configurations=lambda: [],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=save_rollback_failure,

@@ -21,7 +21,6 @@ from PySide6.QtWidgets import QHeaderView
 
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor
 from pypost.ui.widgets.empty_row_key_value_table import EmptyRowKeyValueTable
 from pypost.ui.widgets.mcp_server_headers_table import (
     McpServerHeadersTable,
@@ -30,6 +29,7 @@ from pypost.ui.widgets.mcp_server_headers_table import (
     validate_header_key,
     validate_header_value,
 )
+from tests.helpers.mcp_dialogs import make_server_editor
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -269,7 +269,7 @@ def test_mcp_server_editor_dialog_integration() -> None:
         environment_id="env-1",
     )
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="col-1", name="Col")],
         environments=[env],
         configuration=config,

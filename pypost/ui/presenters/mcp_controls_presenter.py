@@ -25,6 +25,7 @@ from pypost.ui.collection_item_dialogs import show_mcp_server_start_failed
 from pypost.ui.dialogs.mcp_activity_dialog import McpActivityDialog
 from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog
 from pypost.ui.dialogs.mcp_tools_overview_dialog import McpToolsOverviewDialog
+from pypost.ui.mcp_dialog_inputs import LegacyMcpSetting, McpServerOperations, McpServersWorkspace
 
 logger = logging.getLogger(__name__)
 
@@ -340,23 +341,29 @@ class McpControlsPresenter(QObject):
         )
         builtin_view = getattr(getattr(controller, "registry", None), "_builtin_view", None)
         dialog = McpServersDialog(
-            configurations=controller.mcp_server_configurations,
-            status_for=controller.mcp_server_status,
-            save=controller.upsert_mcp_server,
-            save_library=getattr(controller, "save_library_server", None),
-            remove=controller.remove_mcp_server,
-            start=controller.start_mcp_server,
-            stop=controller.stop_mcp_server,
-            activity=controller.mcp_server_activity,
-            collections=self._get_collections,
-            environments=lambda: list(self._get_environments()),
-            legacy_environment=self._selected_legacy_mcp_environment,
-            legacy_host=settings.mcp_host,
-            legacy_port=settings.mcp_port,
+            operations=McpServerOperations(
+                configurations=controller.mcp_server_configurations,
+                status_for=controller.mcp_server_status,
+                save=controller.upsert_mcp_server,
+                save_library=getattr(controller, "save_library_server", None),
+                remove=controller.remove_mcp_server,
+                start=controller.start_mcp_server,
+                stop=controller.stop_mcp_server,
+                activity=controller.mcp_server_activity,
+            ),
+            workspace=McpServersWorkspace(
+                collections=self._get_collections,
+                environments=lambda: list(self._get_environments()),
+                create_environment=self._create_environment,
+                create_collection=self._create_collection,
+            ),
+            legacy=LegacyMcpSetting(
+                environment=self._selected_legacy_mcp_environment,
+                host=settings.mcp_host,
+                port=settings.mcp_port,
+            ),
             library_service=self._library_service,
             builtin_view=builtin_view,
-            create_environment=self._create_environment,
-            create_collection=self._create_collection,
             parent=self._dialog_parent,
         )
         dialog.exec()

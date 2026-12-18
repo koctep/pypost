@@ -17,16 +17,13 @@ from pypost.core.mcp_server_registry import MCPServerRegistry, McpServerStatus
 from pypost.models.library_manifest import LocalLibraryOverlay
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import AppSettings, McpServerConfiguration
-from pypost.ui.dialogs.mcp_servers_dialog import (
-    McpServersDialog,
-    _McpServerEditor,
-    suggest_available_port,
-)
+from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor, suggest_available_port
 from pypost.ui.mcp_server_controller import (
     CheckedSettingsStore,
     LibraryMcpSaveTransaction,
     McpServerSettingsController,
 )
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 from tests.test_mcp_standalone_execution_repro import _create_test_library
 
 pytestmark = pytest.mark.timeout(30)
@@ -387,7 +384,7 @@ def test_editor_edit_mode_preserves_self_port_and_rejects_other_row_port(
     row_b = _proxy_config("srv-b", name="Beta", port=1081)
     saved: list[McpServerConfiguration] = []
 
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [row_a, row_b],
         status_for=lambda _id: McpServerStatus(_id, "stopped"),
         save=saved.append,
@@ -431,7 +428,7 @@ def test_editor_edit_mode_preserves_self_port_and_rejects_other_row_port(
 def test_editor_port_change_does_not_clobber_unrelated_library_error() -> None:
     """Live port validation clears only its own conflict message, preserving library errors."""
     existing = _workspace_config("srv-a", name="Alpha", port=1080)
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="col-1", name="Workspace")],
         environments=[Environment(id="env-1", name="Dev")],
         configuration=None,

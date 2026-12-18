@@ -31,8 +31,6 @@ from PySide6.QtWidgets import (
 from pypost.core.builtin_collections import BuiltinCollectionView
 from pypost.core.collection_creation import CreateWorkspaceCollection
 from pypost.core.environment_creation import CreateEnvironment
-from pypost.core.mcp_activity_log import McpActivityEntry
-from pypost.core.mcp_server_registry import McpServerStatus
 from pypost.core.mcp_tools_overview import collect_mcp_tool_overview
 from pypost.models.collection_variable import CollectionVariable
 from pypost.models.models import Collection, Environment
@@ -40,6 +38,14 @@ from pypost.models.settings import McpServerConfiguration
 from pypost.ui.dialogs.mcp_activity_dialog import McpActivityDialog
 from pypost.ui.dialogs.mcp_tools_overview_dialog import McpToolsOverviewDialog
 from pypost.ui.mcp_builtin_collection_copy import BuiltinCollectionCopy
+from pypost.ui.mcp_dialog_inputs import (
+    LegacyMcpSetting,
+    McpEditorDefaults,
+    McpEditorLibrary,
+    McpEditorWorkspace,
+    McpServerOperations,
+    McpServersWorkspace,
+)
 from pypost.ui.mcp_library_source_picker import LibraryMcpSourcePicker
 from pypost.ui.mcp_port_validation import (
     MAX_MCP_PORT,
@@ -75,43 +81,31 @@ class McpServersDialog(QDialog):
     def __init__(
         self,
         *,
-        configurations: Callable[[], list[McpServerConfiguration]],
-        status_for: Callable[[str], McpServerStatus],
-        save: Callable[[McpServerConfiguration], None],
-        save_library: Callable[[McpServerConfiguration, dict, object], None] | None = None,
-        remove: Callable[[str], None],
-        start: Callable[[str], None],
-        stop: Callable[[str], None],
-        activity: Callable[[str], list[McpActivityEntry]],
-        collections: Callable[[], Iterable[Collection]],
-        environments: Callable[[], Iterable[Environment]],
-        legacy_environment: Callable[[], Environment | None],
-        legacy_host: str,
-        legacy_port: int,
+        operations: McpServerOperations,
+        workspace: McpServersWorkspace,
+        legacy: LegacyMcpSetting,
         library_service=None,
         builtin_view: BuiltinCollectionView | None = None,
-        create_environment: CreateEnvironment | None = None,
-        create_collection: CreateWorkspaceCollection | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("MCP Servers")
         self.resize(940, 480)
-        self._configurations = configurations
-        self._status_for = status_for
-        self._save = save
-        self._save_library = save_library
-        self._remove = remove
-        self._start = start
-        self._stop = stop
-        self._activity = activity
-        self._collections = collections
-        self._environments = environments
-        self._create_environment = create_environment
-        self._create_collection = create_collection
-        self._legacy_environment = legacy_environment
-        self._legacy_host = legacy_host
-        self._legacy_port = legacy_port
+        self._configurations = operations.configurations
+        self._status_for = operations.status_for
+        self._save = operations.save
+        self._save_library = operations.save_library
+        self._remove = operations.remove
+        self._start = operations.start
+        self._stop = operations.stop
+        self._activity = operations.activity
+        self._collections = workspace.collections
+        self._environments = workspace.environments
+        self._create_environment = workspace.create_environment
+        self._create_collection = workspace.create_collection
+        self._legacy_environment = legacy.environment
+        self._legacy_host = legacy.host
+        self._legacy_port = legacy.port
         self._library_service = library_service
         self._builtin_view = builtin_view or BuiltinCollectionView()
         self._table = QTableWidget(0, len(self._COLUMNS), self)
@@ -265,19 +259,21 @@ class McpServersDialog(QDialog):
 
     def _add(self, _checked: bool = False, legacy_environment: Environment | None = None) -> None:
         dialog = _McpServerEditor(
-            collections=list(self._collections()),
-            environments=list(self._environments()),
+            workspace=McpEditorWorkspace(
+                collections=list(self._collections()),
+                environments=list(self._environments()),
+                get_collections=self._collections,
+                get_environments=self._environments,
+                create_collection=self._create_collection,
+                create_environment=self._create_environment,
+            ),
             configuration=None,
-            default_environment=legacy_environment,
-            default_host=self._legacy_host,
-            default_port=self._legacy_port,
+            defaults=McpEditorDefaults(
+                environment=legacy_environment, host=self._legacy_host, port=self._legacy_port
+            ),
             existing_configurations=list(self._configurations()),
-            library_service=self._library_service,
+            library=McpEditorLibrary(service=self._library_service),
             builtin_view=self._builtin_view,
-            create_environment=self._create_environment,
-            create_collection=self._create_collection,
-            get_collections=self._collections,
-            get_environments=self._environments,
             parent=self,
         )
         if dialog.exec():
@@ -304,19 +300,21 @@ class McpServersDialog(QDialog):
         if selected is None:
             return
         dialog = _McpServerEditor(
-            collections=list(self._collections()),
-            environments=list(self._environments()),
+            workspace=McpEditorWorkspace(
+                collections=list(self._collections()),
+                environments=list(self._environments()),
+                get_collections=self._collections,
+                get_environments=self._environments,
+                create_collection=self._create_collection,
+                create_environment=self._create_environment,
+            ),
             configuration=selected,
-            default_environment=None,
-            default_host=self._legacy_host,
-            default_port=self._legacy_port,
+            defaults=McpEditorDefaults(
+                environment=None, host=self._legacy_host, port=self._legacy_port
+            ),
             existing_configurations=list(self._configurations()),
-            library_service=self._library_service,
+            library=McpEditorLibrary(service=self._library_service),
             builtin_view=self._builtin_view,
-            create_environment=self._create_environment,
-            create_collection=self._create_collection,
-            get_collections=self._collections,
-            get_environments=self._environments,
             parent=self,
         )
         if dialog.exec():
@@ -458,43 +456,36 @@ class _McpServerEditor(QDialog):
     def __init__(
         self,
         *,
-        collections: list[Collection],
-        environments: list[Environment],
+        workspace: McpEditorWorkspace,
         configuration: McpServerConfiguration | None,
-        default_environment: Environment | None,
-        default_host: str,
-        default_port: int,
+        defaults: McpEditorDefaults,
         existing_configurations: Iterable[McpServerConfiguration] | None = None,
-        library_selections: list[dict[str, object]] | None = None,
-        library_service=None,
-        library_worker_factory=None,
+        library: McpEditorLibrary = McpEditorLibrary(),
         builtin_view: BuiltinCollectionView | None = None,
-        create_environment: CreateEnvironment | None = None,
-        get_environments: Callable[[], Iterable[Environment]] | None = None,
-        create_collection: CreateWorkspaceCollection | None = None,
-        get_collections: Callable[[], Iterable[Collection]] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self._init_state(
             configuration,
             existing_configurations,
-            create_environment,
-            get_environments,
-            environments,
+            workspace.create_environment,
+            workspace.get_environments,
+            workspace.environments,
         )
-        self._build_identity_fields(configuration, default_host, default_port)
+        self._build_identity_fields(configuration, defaults.host, defaults.port)
         self._build_source_selectors(builtin_view)
         self._build_builtin_collection_combo()
         self._init_library_state(
-            configuration, library_selections, library_service, library_worker_factory
+            configuration, library.selections, library.service, library.worker_factory
         )
-        self._populate_selection_combos(collections, environments)
+        self._populate_selection_combos(workspace.collections, workspace.environments)
         self._build_proxy_fields(configuration)
-        self._preselect_from_configuration(configuration, default_environment)
+        self._preselect_from_configuration(configuration, defaults.environment)
         self._bind_environment_selector()
         self._add_form_rows()
-        self._build_copy_actions(collections, create_collection, get_collections)
+        self._build_copy_actions(
+            workspace.collections, workspace.create_collection, workspace.get_collections
+        )
         self._add_error_and_button_rows()
         self._connect_editor_signals()
         self._apply_initial_state()

@@ -18,11 +18,10 @@ from pypost.core.library_manager_service import LibraryManagerService
 from pypost.core.library_connection_store import LibraryConnectionStore
 from pypost.core.local_overlay_manager import LocalOverlayManager
 from pypost.models.library_manifest import LocalLibraryOverlay
-from pypost.ui.dialogs.mcp_servers_dialog import _McpServerEditor
-from pypost.ui.dialogs.mcp_servers_dialog import McpServersDialog
 from pypost.ui.mcp_server_controller import ConfigManagerSettingsStore
 from pypost.core.mcp_server_registry import McpServerStatus
 from PySide6.QtWidgets import QDialogButtonBox
+from tests.helpers.mcp_dialogs import make_server_editor, make_servers_dialog
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -60,7 +59,7 @@ class _LibraryService:
 
 
 def _editor(qapp):
-    return _McpServerEditor(
+    return make_server_editor(
         collections=[Collection(id="workspace", name="Workspace")],
         environments=[Environment(id="dev", name="Development")],
         configuration=None,
@@ -329,7 +328,7 @@ def test_editor_exposes_connected_library_identity(qapp, tmp_path):
         workers.append(worker)
         return worker
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="workspace", name="Workspace")],
         environments=[Environment(id="dev", name="Development")],
         configuration=None,
@@ -367,7 +366,7 @@ def test_editor_restores_second_collection_by_full_stable_identity(qapp):
         library_id="library-1", manifest_id="library-1",
         library_collection_path=second["path"], library_collection_index=second["index"],
     )
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[], environments=[Environment(id="dev", name="Development")],
         configuration=configuration, default_environment=None,
         default_host="127.0.0.1", default_port=1080,
@@ -385,7 +384,7 @@ def test_dialog_refresh_describes_library_collection(qapp, tmp_path):
         library_id="library-1", manifest_id="library-1",
         library_collection_path="collections/orders.json", library_collection_index=0,
     )
-    dialog = McpServersDialog(
+    dialog = make_servers_dialog(
         configurations=lambda: [configuration],
         status_for=lambda _id: McpServerStatus("library-row", "stopped"),
         save=lambda _config: None, remove=lambda _id: None,
@@ -409,7 +408,7 @@ def test_editor_library_handoff_contains_profile_overrides_and_masked_secret(qap
         workers.append(worker)
         return worker
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="workspace", name="Workspace")],
         environments=[Environment(id="dev", name="Development")],
         configuration=None,
@@ -449,7 +448,7 @@ def test_editor_cancel_button_cancels_active_discovery_and_ignores_late_results(
         workers.append(worker)
         return worker
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="workspace", name="Workspace")],
         environments=[Environment(id="dev", name="Development")],
         configuration=None,
@@ -484,7 +483,7 @@ def test_dialog_save_configuration_passes_actual_editor_handoff(tmp_path, qapp):
         workers.append(worker)
         return worker
 
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[Collection(id="workspace", name="Workspace")],
         environments=[Environment(id="dev", name="Development")],
         configuration=None,
@@ -499,9 +498,9 @@ def test_dialog_save_configuration_passes_actual_editor_handoff(tmp_path, qapp):
     workers[1].deliver_late_result()
     editor._library_variable_fields["token"].setText("typed-secret")
 
-    dialog_class = _require("pypost.ui.dialogs.mcp_servers_dialog", "McpServersDialog")
+    _require("pypost.ui.dialogs.mcp_servers_dialog", "McpServersDialog")
     received = []
-    dialog = dialog_class(
+    dialog = make_servers_dialog(
         configurations=lambda: [], status_for=lambda _id: None,
         save=lambda _config: None,
         save_library=lambda config, selection, handoff: received.append(
@@ -528,7 +527,7 @@ def test_editor_rejects_missing_required_library_variable_inline(qapp):
         "manifest_profiles": {"dev": {}},
         "overlay": {},
     }
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[], environments=[Environment(id="dev", name="Development")],
         configuration=None, default_environment=None,
         default_host="127.0.0.1", default_port=1080,
@@ -552,7 +551,7 @@ def test_editor_rejects_mistyped_library_variable_inline(qapp):
         "manifest_profiles": {"dev": {"retries": 1}},
         "overlay": {},
     }
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[], environments=[Environment(id="dev", name="Development")],
         configuration=None, default_environment=None,
         default_host="127.0.0.1", default_port=1080,
@@ -574,7 +573,7 @@ def test_editor_preserves_unavailable_profile_and_blocks_save_until_reselected(q
         "manifest_profiles": {"dev": {}},
         "overlay": {"active_profile": "removed-profile"},
     }
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[], environments=[Environment(id="dev", name="Development")],
         configuration=None, default_environment=None,
         default_host="127.0.0.1", default_port=1080,
@@ -682,7 +681,7 @@ def test_editor_restores_valid_second_collection_and_rejects_stale_identity(qapp
         library_id="library-1", manifest_id="library-1",
         library_collection_path=second["path"], library_collection_index=1,
     )
-    editor = _McpServerEditor(
+    editor = make_server_editor(
         collections=[], environments=[Environment(id="dev", name="Development")],
         configuration=configuration, default_environment=None,
         default_host="127.0.0.1", default_port=1080,

@@ -23,6 +23,7 @@ from pypost.ui.mcp_server_controller import McpServerSettingsController
 from pypost.ui.presenters.collections_presenter import CollectionsPresenter
 from pypost.ui.presenters.env_presenter import EnvPresenter
 from tests.helpers.collections_tree import FakeStateManager
+from tests.helpers.mcp_dialogs import make_server_editor
 from tests.helpers.process_until import process_until
 
 pytestmark = pytest.mark.timeout(60)
@@ -122,7 +123,7 @@ def test_builtin_upgrade_then_workspace_copy_remains_usable(
     editors = []
 
     def open_editor(configuration: Any = None) -> _McpServerEditor:
-        editor = _McpServerEditor(
+        editor = make_server_editor(
             collections=collections._request_manager.get_collections(),
             environments=list(environments._environments), configuration=configuration,
             default_environment=None, default_host="127.0.0.1", default_port=1080,

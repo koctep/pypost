@@ -1,11 +1,11 @@
 """Characterization tests for ``_McpServerEditor.__init__`` (PYPOST-1722, FR-14).
 
 These tests pin the construction of the Add / Edit MCP server editor at ``eb78876b`` before
-its section-builder split. They PASS on the original code and must keep passing, unchanged,
-after Step 4: signature and attribute set, identity and defaults, port suggestion, combo
-contents, the guarded built-in catalogue, library state and listing paths, preselection, the
-21-row layout and focus chain, the signal connection set, the ``_initializing`` window and
-initial sync call sequence, logs, and exception propagation.
+its section-builder split. PYPOST-1750 grouped the constructor inputs, so CH-1 now pins the
+grouped signature; every other case keeps its original assertions: attribute set, identity and
+defaults, port suggestion, combo contents, the guarded built-in catalogue, library state and
+listing paths, preselection, the 21-row layout and focus chain, the signal connection set, the
+``_initializing`` window and initial sync call sequence, logs, and exception propagation.
 
 Harness: the editor is built in the module ``qapp`` (offscreen, ``tests/conftest.py``) and is
 never shown, ``exec()``'d, or given an event loop, so no waits exist. Collaborators are
@@ -31,9 +31,15 @@ import pypost.ui.dialogs.mcp_servers_dialog as dialog_module
 from pypost.models.models import Collection, Environment
 from pypost.models.settings import McpServerConfiguration
 from pypost.ui.dialogs.mcp_servers_dialog import _ConfigureVariablesButton, _McpServerEditor
+from pypost.ui.mcp_dialog_inputs import (
+    McpEditorDefaults,
+    McpEditorLibrary,
+    McpEditorWorkspace,
+)
 from pypost.ui.mcp_library_source_picker import LibraryMcpSourcePicker
 from pypost.ui.mcp_port_validation import MAX_MCP_PORT, MIN_MCP_PORT
 from pypost.ui.widgets.mcp_server_headers_table import McpServerHeadersTable
+from tests.helpers.mcp_dialogs import make_server_editor
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -72,13 +78,18 @@ FR3_ATTRIBUTES = frozenset({
 
 _EMPTY = inspect.Parameter.empty
 SIGNATURE = (
-    ("collections", _EMPTY), ("environments", _EMPTY), ("configuration", _EMPTY),
-    ("default_environment", _EMPTY), ("default_host", _EMPTY), ("default_port", _EMPTY),
-    ("existing_configurations", None), ("library_selections", None),
-    ("library_service", None), ("library_worker_factory", None), ("builtin_view", None),
-    ("create_environment", None), ("get_environments", None), ("create_collection", None),
-    ("get_collections", None), ("parent", None),
+    ("workspace", _EMPTY), ("configuration", _EMPTY), ("defaults", _EMPTY),
+    ("existing_configurations", None), ("library", McpEditorLibrary()),
+    ("builtin_view", None), ("parent", None),
 )
+GROUP_SIGNATURES = {
+    McpEditorWorkspace: (
+        ("collections", _EMPTY), ("environments", _EMPTY), ("get_collections", None),
+        ("get_environments", None), ("create_collection", None), ("create_environment", None),
+    ),
+    McpEditorDefaults: (("environment", _EMPTY), ("host", _EMPTY), ("port", _EMPTY)),
+    McpEditorLibrary: (("selections", None), ("service", None), ("worker_factory", None)),
+}
 
 # Construction call sequence ``(slot, _initializing)`` recorded at eb78876b for every
 # non-library mode (new, workspace, proxy, built-in).
@@ -312,7 +323,7 @@ def make_kwargs(**overrides: Any) -> dict[str, Any]:
 
 def build(**overrides: Any) -> tuple[_McpServerEditor, dict[str, Any]]:
     kwargs = make_kwargs(**overrides)
-    return _McpServerEditor(**kwargs), kwargs
+    return make_server_editor(**kwargs), kwargs
 
 
 def items(combo: Any) -> list[tuple[str, Any]]:
@@ -375,6 +386,11 @@ def test_ch1_signature_attributes_and_local_button_box(qapp, recorder) -> None:
     assert [(p.name, p.default) for p in params[1:]] == list(SIGNATURE)
     assert {p.kind for p in params[1:]} == {inspect.Parameter.KEYWORD_ONLY}
     assert signature.return_annotation == "None"
+    for group, expected in GROUP_SIGNATURES.items():
+        group_params = list(inspect.signature(group).parameters.values())
+        assert [(p.name, p.default) for p in group_params] == list(expected)
+        assert {p.kind for p in group_params} == {inspect.Parameter.KEYWORD_ONLY}
+        assert group.__dataclass_params__.frozen
 
     editor, _kwargs = build()
     attributes = {name for name in vars(editor) if name.startswith("_")}

@@ -11,8 +11,18 @@ from PySide6.QtWidgets import QTableWidgetItem
 from pypost.models.models import Environment
 from pypost.ui.dialogs.env_dialog import EnvironmentDialog
 from pypost.core.constants import HIDDEN_MASK
+from tests.helpers.qt_widget_dispose import dispose_qt_root
 
 pytestmark = pytest.mark.timeout(60)
+
+
+@pytest.fixture(autouse=True)
+def dispose_dialogs(qapp):
+    """Destroy each unparented dialog while ``qapp`` is alive, not in a later collection."""
+    yield
+    for widget in qapp.topLevelWidgets():
+        if isinstance(widget, EnvironmentDialog):
+            dispose_qt_root(widget, qapp)
 
 
 class TestEnvironmentDialog:
