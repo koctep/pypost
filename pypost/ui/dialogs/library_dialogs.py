@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QSplitter,
     QTextEdit,
@@ -33,6 +32,7 @@ from pypost.models.git_library import (
 )
 from pypost.models.library_manager import LibrarySourceType
 from pypost.core.metrics_protocol import MetricsTrackerProtocol
+from pypost.ui import collection_item_dialogs as messages
 from pypost.ui.presenters.library_presenter import LibraryPresenter
 from pypost.ui.widget_ids import (
     LIBRARY_BRANCH_SWITCH_DIALOG,
@@ -171,14 +171,14 @@ class LibraryCommitPushDialog(QDialog):
 
     def _on_commit_only(self) -> None:
         if not self.get_commit_message():
-            QMessageBox.warning(self, "Validation Error", "Please enter a commit message.")
+            messages.show_library_commit_required(self)
             return
         self.selected_action = "commit"
         self.accept()
 
     def _on_commit_and_push(self) -> None:
         if not self.get_commit_message():
-            QMessageBox.warning(self, "Validation Error", "Please enter a commit message.")
+            messages.show_library_commit_required(self)
             return
         self.selected_action = "commit_and_push"
         self.accept()
@@ -283,7 +283,7 @@ class LibraryCloneDialog(QDialog):
 
     def _on_clone(self) -> None:
         if not self.url_input.text().strip():
-            QMessageBox.warning(self, "Validation Error", "Repository URL is required.")
+            messages.show_library_url_required(self)
             return
         self.accept()
 
@@ -547,45 +547,14 @@ class LibraryManagerDialog(QDialog):
         """Announce only successful asynchronous lifecycle operations."""
         if result is False or getattr(result, "success", True) is False:
             return
-        if operation == "pull":
-            QMessageBox.information(
-                self, "Pull Complete", f"Library '{library_id}' is up to date."
-            )
-        elif operation == "switch_branch":
-            branch = getattr(result, "current_branch", None) or "the selected branch"
-            QMessageBox.information(self, "Branch Switched", f"Switched to {branch}.")
-        elif operation == "connect":
-            QMessageBox.information(
-                self, "Connected", "The local library was connected in place."
-            )
-        elif operation == "disconnect":
-            QMessageBox.information(
-                self, "Disconnected", f"Library '{library_id}' was disconnected."
-            )
-        elif operation == "delete":
-            QMessageBox.information(self, "Removed", f"Library '{library_id}' was removed.")
-        elif operation == "clone":
-            QMessageBox.information(self, "Success", "Library cloned successfully.")
-        elif operation == "copy_to_editable":
-            QMessageBox.information(
-                self,
-                "Copy Complete",
-                "The bundled library was copied into editable storage.",
-            )
-        elif operation == "commit":
-            QMessageBox.information(self, "Success", "Changes committed locally.")
-        elif operation == "push":
-            QMessageBox.information(self, "Success", "Changes pushed to remote.")
-        elif operation == "commit_and_push":
-            QMessageBox.information(
-                self, "Success", "Changes committed and pushed to remote."
-            )
+        branch = getattr(result, "current_branch", None) if operation == "switch_branch" else None
+        messages.show_library_completion(self, library_id, operation, branch)
 
     def _on_operation_failed(self, _library_id: str, _operation: str, error: object) -> None:
         """Show safe diagnostics for asynchronous failures; raw errors stay in the presenter."""
         exception = error if isinstance(error, Exception) else RuntimeError("operation failed")
         title, description = self.presenter.get_diagnostic_message(exception)
-        QMessageBox.critical(self, title, description)
+        messages.show_library_failure(self, title, description)
 
     def _on_clone_clicked(self) -> None:
         dialog = LibraryCloneDialog(self)
@@ -597,7 +566,7 @@ class LibraryManagerDialog(QDialog):
                 )
             except Exception as ex:
                 title, desc = self.presenter.get_diagnostic_message(ex)
-                QMessageBox.critical(self, title, desc)
+                messages.show_library_failure(self, title, desc)
 
     def _on_connect_clicked(self) -> None:
         """Register a selected directory in place after the user confirms a choice."""
@@ -609,7 +578,7 @@ class LibraryManagerDialog(QDialog):
                 return
         except Exception as ex:
             title, desc = self.presenter.get_diagnostic_message(ex)
-            QMessageBox.critical(self, title, desc)
+            messages.show_library_failure(self, title, desc)
 
     def _on_refresh_clicked(self) -> None:
         lib_id = self.presenter.selected_library_id
@@ -629,7 +598,7 @@ class LibraryManagerDialog(QDialog):
         from PySide6.QtWidgets import QApplication
 
         QApplication.clipboard().setText(path)
-        QMessageBox.information(self, "Path Copied", f"Copied local path:\n{path}")
+        messages.show_library_path_copied(self, path)
 
     def _on_copy_to_editable_clicked(self) -> None:
         """Copy the selected bundled library into a new editable directory."""
@@ -647,7 +616,7 @@ class LibraryManagerDialog(QDialog):
             self.presenter.copy_predefined_library(destination, library_id=library_id)
         except Exception as error:
             title, description = self.presenter.get_diagnostic_message(error)
-            QMessageBox.critical(self, title, description)
+            messages.show_library_failure(self, title, description)
 
     def _on_disconnect_clicked(self) -> None:
         lib_id = self.presenter.selected_library_id
@@ -655,21 +624,12 @@ class LibraryManagerDialog(QDialog):
             return
         record = self.presenter.get_connection_record(lib_id)
         if record is None:
-            QMessageBox.information(
-                self, "Library Unavailable", "The selected library is no longer connected."
-            )
+            messages.show_library_unavailable(self)
             return
         name = record.display_name if record else lib_id
         source = record.source_type.value if record else LibrarySourceType.CLONED.value
         path = self._path_for_library(lib_id)
-        reply = QMessageBox.question(
-            self,
-            "Disconnect Library",
-            f"Disconnect '{name}' ({source}) at {path}?\nAll local files will be retained.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+        if messages.confirm_library_disconnect(self, name, source, path):
             self.presenter.disconnect_library_async(lib_id)
 
     def _on_pull_clicked(self) -> None:
@@ -708,7 +668,7 @@ class LibraryManagerDialog(QDialog):
                     self.presenter.commit_library_async(lib_id, message=msg, files=files)
             except Exception as ex:
                 title, desc = self.presenter.get_diagnostic_message(ex)
-                QMessageBox.critical(self, title, desc)
+                messages.show_library_failure(self, title, desc)
 
     def _on_switch_branch_clicked(self) -> None:
         lib_id = self.presenter.selected_library_id
@@ -724,27 +684,15 @@ class LibraryManagerDialog(QDialog):
 
         record = self.presenter.get_connection_record(lib_id)
         if record is None:
-            QMessageBox.information(
-                self, "Delete Unavailable", "The selected library is no longer connected."
-            )
+            messages.show_library_unavailable(self, deleting=True)
             return
         if record.source_type == LibrarySourceType.REGISTERED:
-            QMessageBox.information(
-                self, "Delete Unavailable", "Registered local directories can only be disconnected."
-            )
+            messages.show_library_delete_unavailable(self)
             return
         name = record.display_name or lib_id
         source = record.source_type.value
         path = self._path_for_library(lib_id)
-        reply = QMessageBox.question(
-            self,
-            "Delete Local Clone",
-            f"Permanently delete '{name}' ({source}) at {path}?\n"
-            "The local clone, overlay, and local changes will be removed; the remote is unchanged.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
+        if messages.confirm_library_delete(self, name, source, path):
             self.presenter.delete_library_async(lib_id, confirmed=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
