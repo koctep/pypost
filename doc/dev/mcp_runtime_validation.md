@@ -28,6 +28,20 @@ The Streamable HTTP case checks a large payload, and the SSE case selects the
 legacy `/sse/` upstream transport. Both tests use bounded startup and teardown;
 the default `make test` suite intentionally excludes them.
 
+## Reverse proxy audit plan
+
+The [PYPOST-1670 story map](../../ai-tasks/PYPOST-1676/30-development.md)
+divides the audit into transport and CI coverage, protocol and session behavior,
+authorization and fault recovery, and load and isolation. Start with the slow
+wire tests above. Use a local upstream and synthetic credentials only.
+
+For each scenario, record the ingress and upstream transports (Streamable HTTP
+or SSE), execution mode (thread or process), Make command and result artifact.
+Use `PASS` or `FAIL` for observed outcomes, `UNSUPPORTED` for documented
+limitations and `NOT TESTED` for missing evidence. If a probe fails, repeat it
+directly against the fixture to isolate proxy behavior. Link confirmed defects
+to a minimal reproduction and a Jira issue.
+
 ## Architecture
 
 The call flow has one application-owned validation boundary:
