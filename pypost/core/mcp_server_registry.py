@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QObject, Signal
 
+from pypost.core.safe_traceback import safe_traceback
 from pypost.core.builtin_collections import BuiltinCollectionView
 from pypost.core.mcp_activity_log import McpActivityEntry, McpActivityLog
 from pypost.core.mcp_instance_operations import InstanceOperationGate
@@ -334,6 +335,7 @@ class MCPServerRegistry(QObject):
         if pending is not None:
             try:
                 pending.candidate_manager.stop_server()
+            # Last-resort boundary: continue stopping the active server.
             except Exception as exc:
                 logger.error(
                     "mcp_registry_candidate_stop_error instance_id=%s error=%s",
@@ -348,6 +350,7 @@ class MCPServerRegistry(QObject):
         ):
             try:
                 runner.stop()
+            # Last-resort boundary: record worker stop failure before raising.
             except Exception as exc:
                 logger.error(
                     "mcp_registry_runner_stop_error instance_id=%s error=%s",
@@ -359,6 +362,7 @@ class MCPServerRegistry(QObject):
         elif manager is not None:
             try:
                 manager.stop_server()
+            # Last-resort boundary: preserve the first teardown failure.
             except Exception as exc:
                 logger.error(
                     "mcp_registry_manager_stop_error instance_id=%s error=%s",
@@ -464,6 +468,7 @@ class MCPServerRegistry(QObject):
                     "mcp_registry_concurrent_teardown_worker_completed instance_id=%s",
                     instance_id,
                 )
+            # Last-resort boundary: collect independent shutdown errors.
             except Exception as exc:
                 with errors_lock:
                     errors[instance_id] = exc
@@ -498,6 +503,7 @@ class MCPServerRegistry(QObject):
                 executor.shutdown(wait=False, cancel_futures=True)
             else:
                 executor.shutdown(wait=True)
+        # Last-resort boundary: cancel outstanding jobs before re-raising.
         except Exception:
             executor.shutdown(wait=False, cancel_futures=True)
             raise
@@ -695,14 +701,16 @@ class MCPServerRegistry(QObject):
                         runner.update_variables(
                             vars_dict, hidden_set, overridable_set
                         )
+                    # Last-resort boundary: continue refreshing other servers.
                     except Exception as exc:
                         err = type(exc).__name__
                         logger.error(
                             "mcp_registry_refresh_collection_variables_failed "
-                            "instance_id=%s port=%d error=%s",
+                            "instance_id=%s port=%d error=%s traceback=%s",
                             instance_id,
                             configuration.port,
                             err,
+                            safe_traceback(exc),
                         )
                         runner.mark_failed(err)
                         self._set_status(
@@ -1242,7 +1250,10 @@ class MCPServerRegistry(QObject):
         (connected library, manifest path membership, readable file) without
         running variable-layer resolution.
         """
-        from pypost.core.collection_serializer import read_collection_file
+        from pypost.core.collection_serializer import (
+            CollectionSerializationError, read_collection_file,
+        )
+        from pypost.models.library_manifest import ManifestDiagnosticError
         from pypost.core.library_manifest import (
             find_and_read_manifest,
             validate_manifest_collections,
@@ -1267,7 +1278,7 @@ class MCPServerRegistry(QObject):
         root_path = Path(root)
         try:
             manifest, _ = find_and_read_manifest(root_path)
-        except Exception:
+        except (ManifestDiagnosticError, OSError, ValueError):
             return False
         if manifest.id != selection.get("manifest_id"):
             return False
@@ -1278,7 +1289,7 @@ class MCPServerRegistry(QObject):
             return False
         try:
             read_collection_file(root_path / relative)
-        except Exception:
+        except (CollectionSerializationError, ValueError):
             return False
         return True
 
@@ -1514,7 +1525,12 @@ class MCPServerRegistry(QObject):
             phase = "candidate_liveness"
             if not candidate.is_running():
                 raise RuntimeError("candidate exited before commit")
-        except Exception:
+        # Last-resort boundary: reclaim the candidate and restore service.
+        except Exception as exc:
+            logger.warning(
+                "mcp_registry_reconfigure_failed instance_id=%s phase=%s traceback=%s",
+                instance_id, phase, safe_traceback(exc),
+            )
             cleaned = self._reclaim_process_candidate(instance_id, candidate)
             restored = previous.is_running()
             if cleaned and not restored and not previous.worker_is_alive():
@@ -1523,7 +1539,12 @@ class MCPServerRegistry(QObject):
                 try:
                     recovery.start(old_spec)
                     restored = recovery.is_running()
-                except Exception:
+                # Last-resort boundary: clean up even a failed recovery.
+                except Exception as restore_error:
+                    logger.warning(
+                        "mcp_registry_restore_failed instance_id=%s traceback=%s",
+                        instance_id, safe_traceback(restore_error),
+                    )
                     restored = False
                 if restored:
                     self._commit_process_runner(instance_id, recovery)
@@ -1591,8 +1612,12 @@ class MCPServerRegistry(QObject):
         try:
             if runner.stop():
                 return True
-        except Exception:
-            pass
+        # Last-resort boundary: retain the runner for later cleanup.
+        except Exception as exc:
+            logger.warning(
+                "mcp_registry_reclaim_failed instance_id=%s traceback=%s",
+                instance_id, safe_traceback(exc),
+            )
         with self._reconfiguration_lock:
             self._process_cleanup.setdefault(instance_id, []).append(runner)
         return False
@@ -1618,7 +1643,12 @@ class MCPServerRegistry(QObject):
         )
         try:
             runner.start(spec)
+        # Last-resort boundary: mark the failed server before returning.
         except Exception as exc:
+            logger.warning(
+                "mcp_registry_process_start_failed instance_id=%s traceback=%s",
+                instance_id, safe_traceback(exc),
+            )
             self._set_status(
                 instance_id,
                 "failed",

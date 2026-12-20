@@ -440,6 +440,21 @@ All core operations emit structured `key=value` log events:
 
 ## Troubleshooting & Error Diagnostics
 
+### Malformed input at the reader boundary
+
+`deserialize_manifest_from_yaml` and `deserialize_manifest_from_json` report
+parser failures as `ManifestDiagnosticError` with code `MANIFEST_SYNTAX_ERROR`.
+The corresponding `deserialize_collection_from_yaml` and
+`deserialize_collection_from_json` readers raise `CollectionSerializationError`.
+These contracts cover invalid YAML tag values and excessive YAML or JSON
+nesting. Line and column may be absent. Check explicit tags such as `!!bool`
+and reduce nesting before retrying. Model validation runs separately.
+
+The `manifest_yaml_parse_failed` and `collection_yaml_parse_failed` warnings
+record the exception type in `reason`. Parser messages and chained exceptions
+can contain input data. Keep those details out of application logs. No
+configuration change is required.
+
 ### Field-Level Validation Diagnostics (PYPOST-1226)
 
 `ManifestDiagnosticError` provides structured properties for UI Form Editors and programmatic inspection:

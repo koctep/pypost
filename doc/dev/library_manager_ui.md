@@ -339,6 +339,17 @@ tests may use the no-op metrics implementation.
 
 ## Troubleshooting
 
+- **Missing manifest after a successful operation**. `refresh_manifest` emits `None`
+  for known file and manifest errors. Check the [reader diagnostics](library_manifest_and_overlay.md#malformed-input-at-the-reader-boundary)
+  before retrying an already completed pull, switch or clone.
+- **Worker failed during preflight**. `guard_operation` blocks on expected Git or
+  input failures. Unexpected defects reach the worker failure signal before the
+  pull or branch switch runs. A status refresh failure leaves the row visible.
+  Use the safe traceback in `library_status_refresh_failed` to locate the fault.
+- **Stale row after clone deletion**. In the legacy store-backed path, the clone
+  and connection can already be gone when overlay removal fails. An OS error
+  emits `library_overlay_delete_failed`. Other errors propagate. Verify the
+  filesystem and call `load_libraries()` to rebuild the list before taking further action.
 - **Offline / Stale**: the local directory is readable but the remote probe failed. Local
   branch and dirty facts are retained; check connectivity and refresh.
 - **Unavailable**: the path, manifest, or declared collection file cannot be read. The detail

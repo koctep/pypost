@@ -173,8 +173,9 @@ def deserialize_manifest_from_yaml(
     """
     try:
         data = yaml.safe_load(content)
-    except yaml.YAMLError as exc:
-        logger.warning("manifest_yaml_parse_failed reason=%s", exc)
+    except (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError,
+            RecursionError) as exc:
+        logger.warning("manifest_yaml_parse_failed reason=%s", type(exc).__name__)
         line = None
         column = None
         if hasattr(exc, "problem_mark") and exc.problem_mark is not None:
@@ -210,15 +211,15 @@ def deserialize_manifest_from_json(
     """
     try:
         data = json.loads(content)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         logger.warning("manifest_json_parse_failed reason=%s", exc)
         raise ManifestDiagnosticError(
             code="MANIFEST_SYNTAX_ERROR",
             message=f"Invalid JSON content: {exc}",
             path=path,
             details={"error": str(exc)},
-            line=exc.lineno,
-            column=exc.colno,
+            line=getattr(exc, "lineno", None),
+            column=getattr(exc, "colno", None),
         ) from exc
 
     if not isinstance(data, dict):

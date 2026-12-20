@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple, cast
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 
+from pypost.core.safe_traceback import safe_traceback
 from pypost.core.cancellation import (
     CancellationToken,
     adaptive_thread_join,
@@ -493,12 +494,14 @@ class LibraryPresenter(QObject):
             self.status_updated.emit(status)
             self._operation_completed(lib_id, "refresh")
             return status
+        # Last-resort boundary: publish an error status for the affected row.
         except Exception as ex:
             self._operation_failed(lib_id, "refresh", ex)
             logger.warning(
-                "library_status_refresh_failed library_id=%s error_type=%s",
+                "library_status_refresh_failed library_id=%s error_type=%s traceback=%s",
                 self._safe_operation_id(lib_id),
                 type(ex).__name__,
+                safe_traceback(ex),
             )
             stale_status = LibraryStatusResolver.failed(
                 lib_id,
@@ -528,7 +531,7 @@ class LibraryPresenter(QObject):
         manifest: Optional[LibraryManifest] = None
         try:
             manifest, _ = find_and_read_manifest(repo_dir)
-        except Exception:
+        except (ManifestDiagnosticError, OSError, ValueError):
             pass
         if lib_id == self._selected_library_id:
             self._cached_manifest = manifest
@@ -580,6 +583,7 @@ class LibraryPresenter(QObject):
             result = self._check_dirty_for_library(lib_id)
             self._operation_completed(lib_id, "check_dirty")
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(lib_id, "check_dirty", error)
             raise
@@ -620,6 +624,7 @@ class LibraryPresenter(QObject):
             self._operation_completed(lib_id, "pull")
             self.operation_completed.emit(result)
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as ex:
             self._operation_failed(lib_id, "pull", ex)
             self.operation_failed.emit(ex)
@@ -662,6 +667,7 @@ class LibraryPresenter(QObject):
             self._operation_completed(lib_id, "commit")
             self.operation_completed.emit(result)
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as ex:
             self._operation_failed(lib_id, "commit", ex)
             self.operation_failed.emit(ex)
@@ -704,6 +710,7 @@ class LibraryPresenter(QObject):
             self._operation_completed(lib_id, "push")
             self.operation_completed.emit(result)
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as ex:
             self._operation_failed(lib_id, "push", ex)
             self.operation_failed.emit(ex)
@@ -739,6 +746,7 @@ class LibraryPresenter(QObject):
             )
             self._operation_completed(lib_id, "commit_and_push")
             return res_commit, res_push
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(lib_id, "commit_and_push", error)
             raise
@@ -771,6 +779,7 @@ class LibraryPresenter(QObject):
             self._operation_completed(safe_operation_id, "clone")
             self.operation_completed.emit(result)
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as ex:
             self._operation_failed(safe_operation_id, "clone", ex)
             self.operation_failed.emit(ex)
@@ -797,6 +806,7 @@ class LibraryPresenter(QObject):
             self._operation_completed(lib_id, "switch_branch")
             self.operation_completed.emit(result)
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as ex:
             self._operation_failed(lib_id, "switch_branch", ex)
             self.operation_failed.emit(ex)
@@ -841,6 +851,7 @@ class LibraryPresenter(QObject):
             result = self._list_branches_for_library(lib_id, remote=remote, auth=auth)
             self._operation_completed(lib_id, "list_branches")
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(lib_id, "list_branches", error)
             raise
@@ -1462,7 +1473,7 @@ class LibraryPresenter(QObject):
         """Check local changes before an operation that can discard them."""
         try:
             result = self.check_dirty(library_id)
-        except Exception:
+        except (GitDiagnosticError, OSError, ValueError):
             return LibraryOperationGuard(
                 is_blocked=True,
                 files=["<file list unavailable>"],
@@ -1491,6 +1502,7 @@ class LibraryPresenter(QObject):
             self._add_connection_record(record)
             self._operation_completed(operation_id, "connect")
             return record
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(operation_id, "connect", error)
             raise
@@ -1509,6 +1521,7 @@ class LibraryPresenter(QObject):
             self._add_connection_record(record)
             self._operation_completed(library_id, "copy_to_editable")
             return record
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(library_id, "copy_to_editable", error)
             raise
@@ -1577,6 +1590,7 @@ class LibraryPresenter(QObject):
                     lib_id, "disconnect", RuntimeError("disconnect did not complete")
                 )
             return result
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(lib_id, "disconnect", error)
             raise
@@ -1626,6 +1640,7 @@ class LibraryPresenter(QObject):
                         lib_id, "delete", RuntimeError("delete did not complete")
                     )
                 return deleted
+            # Last-resort boundary: record operation failure before re-raising.
             except Exception as error:
                 self._operation_failed(lib_id, "delete", error)
                 raise
@@ -1647,7 +1662,7 @@ class LibraryPresenter(QObject):
                 if deleted:
                     try:
                         self.overlay_manager.delete_overlay(lib_id)
-                    except Exception:
+                    except OSError:
                         logger.warning(
                             "library_overlay_delete_failed library_id=%s",
                             self._safe_operation_id(lib_id),
@@ -1662,6 +1677,7 @@ class LibraryPresenter(QObject):
             else:
                 self._operation_failed(lib_id, "delete", RuntimeError("delete did not complete"))
             return deleted
+        # Last-resort boundary: record operation failure before re-raising.
         except Exception as error:
             self._operation_failed(lib_id, "delete", error)
             raise

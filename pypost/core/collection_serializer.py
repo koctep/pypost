@@ -79,8 +79,9 @@ def deserialize_collection_from_yaml(content: str) -> Collection:
     """
     try:
         data = yaml.safe_load(content)
-    except yaml.YAMLError as exc:
-        logger.warning("collection_yaml_parse_failed reason=%s", exc)
+    except (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError,
+            RecursionError) as exc:
+        logger.warning("collection_yaml_parse_failed reason=%s", type(exc).__name__)
         raise CollectionSerializationError(f"Invalid YAML content: {exc}") from exc
 
     if not isinstance(data, dict):
@@ -103,7 +104,7 @@ def deserialize_collection_from_json(content: str) -> Collection:
     """
     try:
         data = json.loads(content)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         logger.warning("collection_json_parse_failed reason=%s", exc)
         raise CollectionSerializationError(f"Invalid JSON content: {exc}") from exc
 

@@ -468,8 +468,8 @@ change the legacy environment toggle.
 
 ## Observability
 
-Registry lifecycle logs include only stable operational context:
-`instance_id`, `port`, lifecycle state, and whether a message exists. They do
+Registry lifecycle logs include stable operational context such as
+`instance_id`, `port`, lifecycle state and whether a message exists. They do
 not log collection names, environment values, hidden keys, credentials, or
 request payloads. Failed transactional replacements emit a warning with the
 attempted port and reason. Ordinary-library lifecycle (PYPOST-1347) adds
@@ -508,10 +508,22 @@ they exclude environment values, secret values, request payloads, and
 filesystem paths. See [PYPOST-1280 observability](../../ai-tasks/PYPOST-1280/50-observability.md)
 for the metric contract.
 
+### Diagnose a failed process operation
+
+Use the [safe traceback](logging.md#secret-safe-tracebacks) with the instance ID.
+The warning `mcp_registry_process_start_failed` identifies an initial start failure.
+For a replacement, follow `mcp_registry_reconfigure_failed` and its phase, then
+check `mcp_registry_reclaim_failed` and `mcp_registry_restore_failed` for secondary
+errors. The rejection summary reports whether cleanup and restoration succeeded.
+The ERROR event `mcp_registry_refresh_collection_variables_failed` applies only
+to the affected server. Refresh continues for other servers. These fields require
+no configuration and omit exception messages.
+
 ## Troubleshooting
 
 | Symptom | Check / resolution |
 | --- | --- |
+| Unresolved library collection | Check UTF-8 encoding and the [reader diagnostics](library_manifest_and_overlay.md#malformed-input-at-the-reader-boundary). Reconciliation continues with the next server. The server table falls back to the configured collection path. |
 | A row is `failed` after startup | Verify its selected collection and environment still exist, then resolve the dialog's error and start that row again. Other rows should stay available. |
 | Add or edit rejects a port | Each configured row reserves its port globally. Choose a unique port; a running-row reconfiguration also checks whether the OS can bind it. |
 | One client sees unexpected tools | Open **MCP Servers…**, select that endpoint, and use **Tools…**. Verify its collection selection and that requests are marked as MCP tools. |
