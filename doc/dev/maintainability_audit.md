@@ -67,7 +67,7 @@ All items below are open except `TD-2` (PYPOST-1647, Done: see
 | `TD-7` | [PYPOST-1652](https://pypost.atlassian.net/browse/PYPOST-1652) | Medium | `F-P2-002` | Restore `FILE_CAPS` headroom, cap five uncapped 500–999 LOC modules, parameter objects |
 | `TD-8` | [PYPOST-1653](https://pypost.atlassian.net/browse/PYPOST-1653) | Medium | `F-P2-003` | Consolidate triplicated save orchestrators, tab close/rename, save shortcuts, fold-scanner loops |
 | `TD-9` | [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654) | Medium | `F-P2-004`, `F-P3-003` | Restore tracebacks on `22` broad-catch `logger.error` calls; log in `LibraryOperationWorker` |
-| `TD-10` | [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655) | Medium | `F-P2-004` | Narrow broad catches in the densest modules; centralize `24` `QMessageBox` calls in `library_dialogs.py` |
+| `TD-10` | [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655) | Medium | `F-P2-004` | Narrow broad catches and centralize library messages. PYPOST-1759 moved all 24 sites to shared helpers. |
 | `TD-11` | [PYPOST-1656](https://pypost.atlassian.net/browse/PYPOST-1656) | Medium | `F-P2-005` | Narrow `Signal(object)` payloads; explicit `.disconnect()` on short-lived disposal paths |
 | `TD-12` | [PYPOST-1657](https://pypost.atlassian.net/browse/PYPOST-1657) | Low | `F-P3-001`, `F-P3-002` | Remove `197` LOC of dead legacy shims and `11` unused helpers; fix static-analysis doc and convention drift |
 
@@ -342,10 +342,8 @@ must confirm a destructive step.
 **Do:**
 
 1. Log the failure with context, following the traceback rules above.
-2. Show a dialog via a helper in `pypost/ui/collection_item_dialogs.py` — do not call
-   `QMessageBox` directly in presenters except for flows not yet migrated. The largest
-   unmigrated flow is `pypost/ui/dialogs/library_dialogs.py` (`24` direct calls), tracked in
-   [PYPOST-1655](https://pypost.atlassian.net/browse/PYPOST-1655).
+2. Show a dialog via `pypost/ui/collection_item_dialogs.py`. Library dialogs now
+   delegate all messages and confirmations to [shared helpers](library_manager_ui.md#library-message-helpers).
 3. Keep dialog **titles and bodies** in helpers or `environment_messages.py`; presenters pass
    domain facts only.
 
@@ -417,11 +415,20 @@ log-only or log+dialog.
   and `LibraryOperationWorker.run()` emits `operation_failed` without logging. Both are tracked in
   [PYPOST-1654](https://pypost.atlassian.net/browse/PYPOST-1654). Follow the layer rules
   above when restoring tracebacks.
-- **80 direct `QMessageBox` call sites**: `53` in `collection_item_dialogs.py` (the helper hub),
-  `24` in `library_dialogs.py`, `3` elsewhere.
+- The December audit counted 80 direct `QMessageBox` calls, including 53 in
+  `collection_item_dialogs.py` and 24 in `library_dialogs.py`. See the current count below.
 - Layer rules hold for `models/` (no broad catches, no logging) and `core/` (no Qt dialogs).
 
 Convention documented in **PYPOST-739** (R-P3-003).
+
+### Message box inventory after PYPOST-1759
+
+There are **65 direct `QMessageBox` calls** in `pypost/`, counting constructors and
+static message calls. The shared `collection_item_dialogs.py` owns 62,
+`mcp_servers_dialog.py` has two and `environment_variables_widget.py` has one.
+`library_dialogs.py` has zero. Nine shared call sites serve the 24 original messages.
+The [library guide](library_manager_ui.md#library-message-helpers) describes the
+compatibility tests and confirmation defaults.
 
 ### TD-10 delivery order
 
@@ -432,7 +439,7 @@ catches and library dialogs into four [sprint issues](../../ai-tasks/PYPOST-1675
    out the exception message, and the test that limits `except Exception` in `pypost/`.
 2. PYPOST-1757 (supervisor, WebSocket transport) and PYPOST-1758 (registry, library presenter,
    library file readers) use both. They can follow in either order.
-3. PYPOST-1759 (message boxes in `library_dialogs.py`) is independent.
+3. PYPOST-1759 moved library message boxes to shared helpers independently.
 
 On 2026-12-18 `pypost/` had 205 `except Exception` handlers against the limit of 204. The expected
 count after all four issues is 187. In the modules of PYPOST-1756, PYPOST-1757 and PYPOST-1758, a

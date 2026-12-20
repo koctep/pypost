@@ -1,4 +1,4 @@
-"""Shared QMessageBox helpers for collection, tab, environment, and history flows."""
+"""Shared QMessageBox helpers for collection, tab, environment, library, and history flows."""
 
 from __future__ import annotations
 
@@ -694,3 +694,81 @@ def show_invalid_retryable_status_codes(parent: QWidget, message: str) -> None:
 
 def show_invalid_bind_address(parent: QWidget, message: str) -> None:
     QMessageBox.warning(parent, "Invalid server address", message)
+
+
+def show_library_commit_required(parent: QWidget) -> None:
+    QMessageBox.warning(parent, "Validation Error", "Please enter a commit message.")
+
+
+def show_library_url_required(parent: QWidget) -> None:
+    QMessageBox.warning(parent, "Validation Error", "Repository URL is required.")
+
+
+_LIBRARY_COMPLETIONS = {
+    "pull": ("Pull Complete", "Library '{library_id}' is up to date."),
+    "switch_branch": ("Branch Switched", "Switched to {branch}."),
+    "connect": ("Connected", "The local library was connected in place."),
+    "disconnect": ("Disconnected", "Library '{library_id}' was disconnected."),
+    "delete": ("Removed", "Library '{library_id}' was removed."),
+    "clone": ("Success", "Library cloned successfully."),
+    "copy_to_editable": ("Copy Complete", "The bundled library was copied into editable storage."),
+    "commit": ("Success", "Changes committed locally."),
+    "push": ("Success", "Changes pushed to remote."),
+    "commit_and_push": ("Success", "Changes committed and pushed to remote."),
+}
+
+
+def show_library_completion(
+    parent: QWidget, library_id: str, operation: str, branch: str | None = None
+) -> None:
+    """Announce operations with a user-facing completion message."""
+    message = _LIBRARY_COMPLETIONS.get(operation)
+    if message is not None:
+        title, template = message
+        text = template.format(library_id=library_id, branch=branch or "the selected branch")
+        QMessageBox.information(parent, title, text)
+
+
+def show_library_failure(parent: QWidget, title: str, description: str) -> None:
+    """Show only the diagnostic text supplied by the presenter."""
+    QMessageBox.critical(parent, title, description)
+
+
+def show_library_path_copied(parent: QWidget, path: str) -> None:
+    QMessageBox.information(parent, "Path Copied", f"Copied local path:\n{path}")
+
+
+def show_library_unavailable(parent: QWidget, *, deleting: bool = False) -> None:
+    title = "Delete Unavailable" if deleting else "Library Unavailable"
+    QMessageBox.information(parent, title, "The selected library is no longer connected.")
+
+
+def show_library_delete_unavailable(parent: QWidget) -> None:
+    QMessageBox.information(
+        parent, "Delete Unavailable", "Registered local directories can only be disconnected."
+    )
+
+
+def confirm_library_disconnect(
+    parent: QWidget, name: str | None, source: str, path: str
+) -> bool:
+    reply = QMessageBox.question(
+        parent,
+        "Disconnect Library",
+        f"Disconnect '{name}' ({source}) at {path}?\nAll local files will be retained.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return reply == QMessageBox.StandardButton.Yes
+
+
+def confirm_library_delete(parent: QWidget, name: str, source: str, path: str) -> bool:
+    reply = QMessageBox.question(
+        parent,
+        "Delete Local Clone",
+        f"Permanently delete '{name}' ({source}) at {path}?\n"
+        "The local clone, overlay, and local changes will be removed; the remote is unchanged.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return reply == QMessageBox.StandardButton.Yes

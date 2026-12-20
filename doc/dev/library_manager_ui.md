@@ -298,6 +298,27 @@ registered directories continue to use path-aware Git methods.
 
 ---
 
+### Library message helpers
+
+`LibraryManagerDialog`, `LibraryCloneDialog` and `LibraryCommitPushDialog` use
+`pypost.ui.collection_item_dialogs` for message text, buttons and defaults.
+Keep selection, clipboard writes and action eligibility in the calling dialog.
+Pass only the safe title and description returned by the presenter to
+`show_library_failure`. No additional settings are required.
+
+```python
+from pypost.ui import collection_item_dialogs as messages
+
+if messages.confirm_library_disconnect(self, name, source, path):
+    self.presenter.disconnect_library_async(library_id)
+```
+
+Both `confirm_library_disconnect` and `confirm_library_delete` default to No
+and return true only for Yes. If a completion notice is missing, verify that
+the operation succeeded and its key appears in `_LIBRARY_COMPLETIONS`. Unknown
+operations remain silent. Run the compatibility and ownership checks with
+`make test PYTEST_ARGS="tests/test_library_dialog_messages.py tests/test_library_dialog_ownership.py"`.
+
 ## Configuration
 
 `LibraryConnectionStore` writes the atomic connection registry to
