@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pypost.core.collection_serializer import CollectionSerializationError
+from pypost.models.library_manifest import ManifestDiagnosticError
 from pypost.core.builtin_collections import BuiltinCollectionView
 from pypost.core.collection_creation import CreateWorkspaceCollection
 from pypost.core.environment_creation import CreateEnvironment
@@ -248,7 +250,10 @@ class McpServersDialog(QDialog):
                             entry.get("name") or entry.get("path") or collection_name
                         )
                         break
-            except (OSError, ValueError, KeyError, AttributeError):
+            except (
+                OSError, ValueError, KeyError, AttributeError,
+                ManifestDiagnosticError, CollectionSerializationError,
+            ):
                 pass
         return f"{library_name} / {collection_name} [{library_id}]"
 
