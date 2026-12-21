@@ -26,13 +26,15 @@ Transport = Literal["streamable_http", "sse"]
 
 
 @contextmanager
-def live_proxy(mode: Mode, spec: ServerStartSpec) -> Iterator[MCPServerRunnerProtocol]:
+def live_proxy(
+    mode: Mode, spec: ServerStartSpec, *, manager: MCPServerManager | None = None
+) -> Iterator[MCPServerRunnerProtocol]:
     """Run a production worker through readiness and bounded shutdown."""
     config = spec.configuration
     if config.host != "127.0.0.1":
         raise ValueError("The audit requires a loopback proxy")
     runner = (
-        ThreadServerRunner(MCPServerManager())
+        ThreadServerRunner(manager if manager is not None else MCPServerManager())
         if mode == "thread"
         else ProcessServerRunner(config.id)
     )

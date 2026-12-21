@@ -18,7 +18,8 @@ pooling, so per-request upstream initialization remains the PYPOST-1101 scope.
 
 PYPOST-1105 adds process-based wire coverage for this proxy. The slow tests start
 one upstream and one proxy Uvicorn process on loopback, then connect a real MCP
-client to the proxy. Run both original cases, the transport matrix and protocol probes together.
+client to the proxy. Run the original cases, transport matrix, protocol probes
+and authorization checks together.
 
 ```sh
 make test-mcp-proxy-wire
@@ -105,6 +106,42 @@ Compare `read-proxy` with `read-direct` for
 The provider finishes its two-second operation after cancellation. Check the
 provider session counts after client exit. If a direct control fails, investigate
 the fixture or SDK before attributing the result to the proxy.
+
+### Authorization and fault recovery
+
+The [PYPOST-1764 probes](../../tests/integration/test_mcp_proxy_authorization.py)
+use a thread proxy and Streamable HTTP on both legs. The fixture supplies
+synthetic values for `env('PYPOST_1764_TEST_TOKEN')` and the hidden variable
+`PRIVATE`. No local credentials are needed. The
+[JUnit snapshot](../../ai-tasks/PYPOST-1764/mcp-proxy-wire.xml) records six
+passes and one strict expected failure for these seven cases.
+
+| Scenario | Result | Observation |
+| --- | --- | --- |
+| Live rotation | PASS | The provider received the new bearer token and private header without restart. |
+| Missing variable | PASS | Removing either value blocked upstream traffic. Restoring both allowed discovery. |
+| HTTP 401, 403 and 503 | PASS | Logs identified each status. Discovery recovered on the same session. |
+| Delayed response | PASS | A two-second delay triggered the one-second timeout. The next request succeeded. |
+| Interrupted response | FAIL | A truncated JSON response left the client waiting at the six-second deadline. |
+| TLS to plaintext listener | PASS | The proxy reported a network error before any HTTP request reached the provider. |
+| Certificate validation and metric export | NOT TESTED | The fixture uses no certificates and observes metric calls before export. |
+
+No synthetic credential appeared in captured logs, activity records, metric
+arguments or observed client errors. The provider deliberately echoed the
+authorization header in a successful tool result. The client received it.
+Only forward credentials to a provider trusted to handle them and control
+what its tools return.
+
+To reproduce [PYPOST-1768](https://pypost.atlassian.net/browse/PYPOST-1768)
+with expected-failure handling disabled, run the disconnect case.
+
+```sh
+make test WORKERS=1 PYTEST_ARGS="tests/integration/test_mcp_proxy_authorization.py -m slow -k disconnect --runxfail"
+```
+
+Look for `RemoteProtocolError` when the provider closes the connection during
+initialization. The test stops waiting after six seconds and confirms that
+the same client can list tools again before reporting `InterruptedResponseTimeout`.
 
 ### Opt-in CI job
 
