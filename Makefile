@@ -1,6 +1,6 @@
 .PHONY: help venv venv-test venv-otel install lock check-lock lock-dev check-lock-dev \
 	lock-otel check-lock-otel run run-daemon run-agent-ui-mcp clean test test-slow \
-	test-mcp-collection-e2e test-jira-mcp-live check-jira-mcp-path-freshness \
+	test-mcp-proxy-wire test-mcp-collection-e2e test-jira-mcp-live check-jira-mcp-path-freshness \
 	check-gitlab-mcp-path-freshness check-github-mcp-path-freshness \
 	test-cov test-agent-e2e lint lint-tests lint-tests-prune typecheck verify-ai-tasks \
 	check security-audit \
@@ -188,6 +188,10 @@ test-slow: $(VENV_MARKER) venv-test venv-otel check-package-data ## Run slow tes
 test-gui-batch: $(VENV_MARKER) venv-test venv-otel ## Verify bounded GUI batch isolation
 	QT_QPA_PLATFORM=offscreen PYTHONPATH=. $(BIN)/python scripts/repro_gui_batch_segfault.py \
 		--mode=bounded --batch-size=$(GUI_BATCH_SIZE)
+
+test-mcp-proxy-wire: $(VENV_MARKER) venv-test venv-otel ## Run the loopback proxy transport matrix
+	QT_QPA_PLATFORM=offscreen $(BIN)/python -m pytest tests/test_mcp_proxy_live_integration.py \
+		-m slow --junitxml=artifacts/mcp-proxy-wire.xml
 
 test-mcp-collection-e2e: $(VENV_MARKER) venv-test venv-otel ## Run Jira MCP e2e
 	QT_QPA_PLATFORM=offscreen $(BIN)/python -m pytest tests/test_mcp_collection_e2e.py

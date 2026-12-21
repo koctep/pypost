@@ -18,10 +18,10 @@ pooling, so per-request upstream initialization remains the PYPOST-1101 scope.
 
 PYPOST-1105 adds process-based wire coverage for this proxy. The slow tests start
 one upstream and one proxy Uvicorn process on loopback, then connect a real MCP
-client to the proxy. Run them explicitly with:
+client to the proxy. Run both original cases and the PYPOST-1762 matrix together.
 
 ```sh
-make test-slow PYTEST_ARGS="tests/test_mcp_proxy_live_integration.py -m slow"
+make test-mcp-proxy-wire
 ```
 
 The Streamable HTTP case checks a large payload, and the SSE case selects the
@@ -41,6 +41,48 @@ Use `PASS` or `FAIL` for observed outcomes, `UNSUPPORTED` for documented
 limitations and `NOT TESTED` for missing evidence. If a probe fails, repeat it
 directly against the fixture to isolate proxy behavior. Link confirmed defects
 to a minimal reproduction and a Jira issue.
+
+### Transport results
+
+The [PYPOST-1762 JUnit report](../../ai-tasks/PYPOST-1762/mcp-proxy-wire.xml)
+records ten passes in 12.64 seconds on Linux with Python 3.13.5. Both original
+tests passed. The eight additional cases below use the production thread and
+process runners. Each checks initialization, advertised tool support, tool
+discovery and a successful call returning the exact synthetic payload over
+100 KB. These results cover a single tool on loopback.
+
+| Client ingress | Upstream | Thread | Process |
+| --- | --- | --- | --- |
+| Streamable HTTP | Streamable HTTP | PASS | PASS |
+| Streamable HTTP | SSE | PASS | PASS |
+| SSE | Streamable HTTP | PASS | PASS |
+| SSE | SSE | PASS | PASS |
+
+JUnit names list **upstream first**, followed by ingress and mode. For example,
+`test_proxy_wire_matrix[sse-streamable_http-process]` corresponds to the
+second row's process cell. For readiness timeouts, check loopback binding and
+worker startup before investigating protocol errors.
+
+### Opt-in CI job
+
+To run on demand, use a GitHub Actions workflow with `workflow_dispatch` and
+an Ubuntu job with `timeout-minutes: 15`. Reuse the checkout, Qt/EGL runtime
+and Python setup steps from the
+[`agent-e2e` job](../../.github/workflows/test.yml), selecting Python 3.13.
+Append these job steps. The test module sets a 120-second limit per case.
+
+```yaml
+- run: make install
+- run: make test-mcp-proxy-wire
+- name: Retain wire results
+  if: always()
+  uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+  with:
+    name: mcp-proxy-wire
+    path: artifacts/mcp-proxy-wire.xml
+    retention-days: 14
+    if-no-files-found: error
+```
 
 ## Architecture
 
