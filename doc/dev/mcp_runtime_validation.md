@@ -18,7 +18,7 @@ pooling, so per-request upstream initialization remains the PYPOST-1101 scope.
 
 PYPOST-1105 adds process-based wire coverage for this proxy. The slow tests start
 one upstream and one proxy Uvicorn process on loopback, then connect a real MCP
-client to the proxy. Run both original cases and the PYPOST-1762 matrix together.
+client to the proxy. Run both original cases, the transport matrix and protocol probes together.
 
 ```sh
 make test-mcp-proxy-wire
@@ -63,13 +63,57 @@ JUnit names list **upstream first**, followed by ingress and mode. For example,
 second row's process cell. For readiness timeouts, check loopback binding and
 worker startup before investigating protocol errors.
 
+### Protocol and session results
+
+The [PYPOST-1763 probes](../../tests/test_mcp_proxy_protocol.py) compare a direct
+SDK connection with a thread proxy using Streamable HTTP on both legs.
+Each scenario uses one downstream session and a local provider with synthetic
+records. No credentials or external services are required.
+
+| Scenario | Proxy result | Direct comparison and evidence |
+| --- | --- | --- |
+| Initialization and discovery | PASS | Both advertise tools, prompts and resources. |
+| Tool listing and calls | PASS | Schema, arguments, text, structured values and `isError` match. |
+| Prompt list and get | PASS | Both return the greeting with the supplied name. |
+| Resource list | PASS | Both list `audit://records/1`. |
+| Resource read | FAIL | Direct returns `sample` as `text/plain`. The proxy raises a tuple conversion error. |
+| Subscription error | PASS | Neither advertises subscriptions. Both return JSON-RPC `-32601`. |
+| Session state | UNSUPPORTED | Direct call counts advance from 1 to 3. Proxied counts stay at 1. |
+| Tool pagination | UNSUPPORTED | The proxy drops `nextCursor` and repeats page one for a supplied cursor. |
+| Resource templates | UNSUPPORTED | Direct lists a template. The proxy returns `-32601`. |
+| Log notification | UNSUPPORTED | Only the direct client receives the provider's INFO message. |
+| Cancellation propagation | UNSUPPORTED | Both clients receive cancellation. Only direct work stops early. |
+| Cleanup after cancellation | FAIL | The proxy closes one of two provider sessions within three seconds. |
+| SSE, process-mode protocol parity and binary reads | NOT TESTED | Outside these six probes. |
+
+During the operations scenario the provider opened and closed eight sessions
+through the proxy and one directly. [PYPOST-1101](https://pypost.atlassian.net/browse/PYPOST-1101)
+tracks session reuse. A passing characterization checks the observed limitations.
+
+The [JUnit snapshot](../../ai-tasks/PYPOST-1763/mcp-proxy-wire.xml) records 14
+passes and two strict expected failures, shown as `pytest.xfail` skips. To
+reproduce the defects as failures, run the following command.
+
+```sh
+make test WORKERS=1 PYTEST_ARGS="tests/test_mcp_proxy_protocol.py -m slow --runxfail"
+```
+
+Compare `read-proxy` with `read-direct` for
+[PYPOST-1766](https://pypost.atlassian.net/browse/PYPOST-1766). The proxy reports
+`'tuple' object has no attribute 'content'`. Compare `cancel-proxy` with
+`cancel-direct` for [PYPOST-1767](https://pypost.atlassian.net/browse/PYPOST-1767).
+The provider finishes its two-second operation after cancellation. Check the
+provider session counts after client exit. If a direct control fails, investigate
+the fixture or SDK before attributing the result to the proxy.
+
 ### Opt-in CI job
 
 To run on demand, use a GitHub Actions workflow with `workflow_dispatch` and
 an Ubuntu job with `timeout-minutes: 15`. Reuse the checkout, Qt/EGL runtime
 and Python setup steps from the
 [`agent-e2e` job](../../.github/workflows/test.yml), selecting Python 3.13.
-Append these job steps. The test module sets a 120-second limit per case.
+Append these job steps. Transport cases have a 120-second limit and protocol
+cases have a 60-second limit.
 
 ```yaml
 - run: make install
