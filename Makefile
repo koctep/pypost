@@ -190,7 +190,8 @@ test-gui-batch: $(VENV_MARKER) venv-test venv-otel ## Verify bounded GUI batch i
 		--mode=bounded --batch-size=$(GUI_BATCH_SIZE)
 
 test-mcp-proxy-wire: $(VENV_MARKER) venv-test venv-otel ## Run the loopback proxy transport matrix
-	QT_QPA_PLATFORM=offscreen $(BIN)/python -m pytest tests/test_mcp_proxy_live_integration.py \
+	QT_QPA_PLATFORM=offscreen $(BIN)/python -m pytest \
+		tests/test_mcp_proxy_live_integration.py tests/test_mcp_proxy_protocol.py \
 		-m slow --junitxml=artifacts/mcp-proxy-wire.xml
 
 test-mcp-collection-e2e: $(VENV_MARKER) venv-test venv-otel ## Run Jira MCP e2e
