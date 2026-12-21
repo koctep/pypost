@@ -18,8 +18,8 @@ pooling, so per-request upstream initialization remains the PYPOST-1101 scope.
 
 PYPOST-1105 adds process-based wire coverage for this proxy. The slow tests start
 one upstream and one proxy Uvicorn process on loopback, then connect a real MCP
-client to the proxy. Run the original cases, transport matrix, protocol probes
-and authorization checks together.
+client to the proxy. Run the original cases, transport matrix, protocol probes,
+authorization checks and load tests together.
 
 ```sh
 make test-mcp-proxy-wire
@@ -29,19 +29,19 @@ The Streamable HTTP case checks a large payload, and the SSE case selects the
 legacy `/sse/` upstream transport. Both tests use bounded startup and teardown;
 the default `make test` suite intentionally excludes them.
 
-## Reverse proxy audit plan
+<a id="reverse-proxy-audit-plan"></a>
+
+## Reverse proxy audit results
 
 The [PYPOST-1670 story map](../../ai-tasks/PYPOST-1676/30-development.md)
 divides the audit into transport and CI coverage, protocol and session behavior,
-authorization and fault recovery, and load and isolation. Start with the slow
-wire tests above. Use a local upstream and synthetic credentials only.
-
-For each scenario, record the ingress and upstream transports (Streamable HTTP
-or SSE), execution mode (thread or process), Make command and result artifact.
-Use `PASS` or `FAIL` for observed outcomes, `UNSUPPORTED` for documented
-limitations and `NOT TESTED` for missing evidence. If a probe fails, repeat it
-directly against the fixture to isolate proxy behavior. Link confirmed defects
-to a minimal reproduction and a Jira issue.
+authorization and fault recovery, and load and isolation. The
+[combined JUnit report](../../ai-tasks/PYPOST-1765/mcp-proxy-wire.xml)
+records 23 passes and three strict expected failures in 39.09 seconds.
+The three failures cover resource reads, cancellation cleanup and interrupted
+responses. JUnit represents them as skips. The tables below distinguish
+observed failures from unsupported workflows and untested scenarios.
+Earlier snapshots cover subsets of this run.
 
 ### Transport results
 
@@ -143,14 +143,51 @@ Look for `RemoteProtocolError` when the provider closes the connection during
 initialization. The test stops waiting after six seconds and confirms that
 the same client can list tools again before reporting `InterruptedResponseTimeout`.
 
+### Load, isolation and restart
+
+The [PYPOST-1765 workload](../../tests/integration/test_mcp_proxy_load.py)
+uses Streamable HTTP on loopback with synthetic credentials. The
+[raw measurements](../../ai-tasks/PYPOST-1765/mcp-proxy-load.json) came
+from Linux 6.8 on aarch64 with six visible CPUs, Python 3.13.5 and MCP 1.30.0.
+
+| Route | Calls | Peak active handlers | p50 ms | p95 ms | Calls/s | Provider handshakes during calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 100 | 13 | 250.2 | 268.7 | 367.5 | 0 |
+| Thread proxy | 100 | 4 | 1954.8 | 2238.4 | 44.4 | 100 |
+
+Each route initialized one client session and discovered the tool before
+timing. Setup opened one provider session per route. The driver released
+100 waiting tasks together. Each handler waited 20 ms and returned the
+synthetic identity and request marker. Latency spans call dispatch through
+result validation. The table uses the median and nearest-rank p95.
+Throughput divides completed calls by elapsed time from release to completion.
+
+Peak counts measure overlapping handlers at the provider. Scheduling and
+connection setup can spread arrivals across the burst. A single burst
+per route cannot establish a capacity ceiling or isolate handshake costs.
+Repeat `make test-mcp-proxy-wire` on an idle host before comparing timings.
+The test imposes no performance threshold.
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Matched bursts | PASS | Every call returned its expected identity and marker. |
+| Provider cleanup | PASS | The direct session and all 101 proxied sessions closed. |
+| Thread and process isolation | PASS | Two proxies per mode returned only their own identities and results. |
+| Shutdown and restart | PASS | Listeners stopped and both ports accepted fresh workers with new credentials. |
+| Sustained load, SSE and process throughput | NOT TESTED | The timing sample covers one HTTP thread proxy. |
+
+For an isolation failure, compare the returned identity with the expected
+port and restart generation. For a restart failure, check the old runner's
+state and verify that another process did not claim the released port.
+
 ### Opt-in CI job
 
 To run on demand, use a GitHub Actions workflow with `workflow_dispatch` and
 an Ubuntu job with `timeout-minutes: 15`. Reuse the checkout, Qt/EGL runtime
 and Python setup steps from the
 [`agent-e2e` job](../../.github/workflows/test.yml), selecting Python 3.13.
-Append these job steps. Transport cases have a 120-second limit and protocol
-cases have a 60-second limit.
+Append these job steps. Transport and load cases have a 120-second limit.
+Protocol and authorization cases have a 60-second limit.
 
 ```yaml
 - run: make install
@@ -160,7 +197,9 @@ cases have a 60-second limit.
   uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
   with:
     name: mcp-proxy-wire
-    path: artifacts/mcp-proxy-wire.xml
+    path: |
+      artifacts/mcp-proxy-wire.xml
+      artifacts/mcp-proxy-load.json
     retention-days: 14
     if-no-files-found: error
 ```
