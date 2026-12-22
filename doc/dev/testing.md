@@ -53,6 +53,21 @@ make test-agent-e2e PYTEST_ARGS="tests/test_agent_golden_e2e.py -v"
 See § Reproducible test environment, § Per-test timeouts, § Parallel Test Execution,
 § CI guardrails, and § Makefile automation tests below.
 
+### Verifying planned test suite changes (PYPOST-1644)
+
+- **PYPOST-1769** — Run the same four smoke modules via `make test-slow` with
+  their paths in `PYTEST_ARGS` before and after the shared environment change.
+  Keep the host, dependency versions and cache state comparable. Sum user and
+  system CPU across subprocesses. The target is at most 60% of baseline CPU.
+  If results vary, check for cold dependency downloads and repeat both runs.
+- **PYPOST-1770** — Map each migrated regression and documentation check to
+  its new test and compare assertions, including converted test classes.
+- **PYPOST-1771** — Exercise success and timeout paths for bounded waits.
+  Record the six audited skip conditions and how to enable each affected test.
+
+For each change, verify explicit timeout markers and run `make test`,
+`make test-cov` and `make lint`.
+
 ## Reproducible test environment (PYPOST-465)
 
 Use this checklist on a **clean checkout** to match CI regression coverage locally.
