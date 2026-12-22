@@ -6,6 +6,7 @@ from typing import Any
 
 from jinja2 import Environment
 
+from pypost.core.blank_trace import BlankTraceMixin, compile_trace_cache
 from pypost.core.environment_variable_resolver import EnvironmentVariableResolver
 from pypost.core.function_expression_resolver import FunctionExpressionResolver
 from pypost.core.function_registry import FunctionRegistry
@@ -28,7 +29,7 @@ from pypost.core.template_service_render import (
 logger = logging.getLogger(__name__)
 
 
-class TemplateService:
+class TemplateService(BlankTraceMixin):
     """Central ``{{...}}`` substitution entry point (PYPOST-18).
 
     Accepts optional ``template_service`` across client/service layer.
@@ -49,10 +50,12 @@ class TemplateService:
             return self.env.from_string(content)
 
         self._compile_template = _compile_template
+        self._compile_trace = compile_trace_cache(self.env)
 
     def clear_cache(self) -> None:
         """Clear cached compiled Jinja templates."""
         self._compile_template.cache_clear()
+        self._compile_trace.cache_clear()
 
     def validate_function_expressions(self, content: str) -> ValidationResult:
         """Validate placeholder forms against allowed function expressions."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from pypost.core.blank_trace import TracedStr
 from pypost.core.template_expression_parser import identifier_names
 from pypost.core.template_expression_tokenizer import tokenize_template_expressions
 
@@ -25,6 +26,11 @@ def _extract_referenced_keys(template_str: str, available_keys: set[str]) -> set
             if token in available_keys:
                 referenced.add(token)
     return referenced
+
+
+def _as_text(value: Any) -> str:
+    """Return strings as they are: ``str()`` would drop the trace of a ``TracedStr``."""
+    return value if isinstance(value, str) else str(value)
 
 
 class EnvironmentVariableResolver:
@@ -61,7 +67,7 @@ class EnvironmentVariableResolver:
             isinstance(v, str) and "{{" in v for v in raw_map.values()
         )
         if not has_template:
-            return {str(k): str(v) for k, v in raw_map.items()}
+            return {str(k): _as_text(v) for k, v in raw_map.items()}
 
         service = self._get_template_service()
         available_keys = {str(k) for k in raw_map}
@@ -74,7 +80,7 @@ class EnvironmentVariableResolver:
             if name in resolved_cache:
                 return resolved_cache[name]
 
-            raw_value = str(raw_map[name])
+            raw_value = _as_text(raw_map[name])
 
             # Cycle detection
             if name in visiting:
@@ -109,7 +115,7 @@ class EnvironmentVariableResolver:
                     if isinstance(val, dict):
                         context[key] = val
                     elif "{{" not in str(val):
-                        context[key] = str(val)
+                        context[key] = _as_text(val)
 
             try:
                 rendered = service.render_string(
@@ -117,8 +123,6 @@ class EnvironmentVariableResolver:
                     context,
                     render_path="env_resolve",
                 )
-                resolved_cache[name] = rendered
-                return rendered
             except Exception as exc:
                 logger.warning(
                     "environment_variable_resolution_failed var=%s error=%s",
@@ -128,11 +132,23 @@ class EnvironmentVariableResolver:
                 resolved_cache[name] = raw_value
                 return raw_value
 
+            resolved_cache[name] = self._with_trace(service, raw_value, context, rendered)
+            return resolved_cache[name]
+
         result: dict[str, str] = {}
         for key in raw_map:
             result[str(key)] = _resolve_var(str(key), [])
 
         return result
+
+    @staticmethod
+    def _with_trace(service: Any, content: str, variables: dict[str, Any], rendered: str) -> str:
+        """Attach the blank trace; another kind of service cannot prove one, so it is unknown."""
+        from pypost.core.template_service import TemplateService
+
+        if isinstance(service, TemplateService):
+            return service.trace_value(content, variables, rendered)
+        return TracedStr(rendered)
 
     def _get_template_service(self) -> TemplateService:
         if self._template_service is not None:

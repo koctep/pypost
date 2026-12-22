@@ -63,7 +63,9 @@ the sibling path `pypost/agent_extra/module.py`.
 Treat every custom Qt signal declaration as a runtime payload contract:
 
 - Use concrete payload classes whenever the signal always emits one runtime family, such as
-  `Signal(dict)`, `Signal(list)`, or `Signal(ResponseData)`.
+  `Signal(dict)`, `Signal(list)`, or `Signal(ResponseData)`. Exception: `Signal(dict)` turns `str`
+  subclasses into plain `str`, so resolved variables use `Signal(object)`; see
+  [Value types of resolved variables](variable_propagation.md#value-types-of-resolved-variables).
 - Do not shadow a native Qt lifecycle signal with a custom payload signal. In particular, a
   `QThread` subclass must preserve zero-argument `QThread.finished()` for termination handling and
   use a distinct name such as `request_finished` for response delivery.
