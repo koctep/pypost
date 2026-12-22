@@ -53,13 +53,30 @@ make test-agent-e2e PYTEST_ARGS="tests/test_agent_golden_e2e.py -v"
 See § Reproducible test environment, § Per-test timeouts, § Parallel Test Execution,
 § CI guardrails, and § Makefile automation tests below.
 
-### Verifying planned test suite changes (PYPOST-1644)
+### Verifying test suite changes (PYPOST-1644)
 
-- **PYPOST-1769** — Run the same four smoke modules via `make test-slow` with
-  their paths in `PYTEST_ARGS` before and after the shared environment change.
-  Keep the host, dependency versions and cache state comparable. Sum user and
-  system CPU across subprocesses. The target is at most 60% of baseline CPU.
-  If results vary, check for cold dependency downloads and repeat both runs.
+**PYPOST-1769** — The four smoke modules copy a base environment from
+`SharedVenvManager`. The filtering class shares one installation and removes
+synthetic test files after each case. The bare test checks that both extra
+stamps are absent before `make test` and present afterward. Stamp suites use
+Make dry runs to check which recipes would execute.
+
+Run this workload on each revision with equivalent caches and dependency
+versions on the same host. Use a fresh temporary directory for each run.
+
+```bash
+smoke_dir=$(mktemp -d)
+modules="tests/test_makefile_target_filtering.py tests/test_makefile_target_install_test.py"
+modules="$modules tests/test_makefile_stamp_test_idempotency.py"
+modules="$modules tests/test_makefile_stamp_otel_idempotency.py"
+time make test-agent-e2e \
+  PYTEST_ARGS="--basetemp=$smoke_dir -q -m \"not slow\" $modules"
+```
+
+Confirm all 16 cases passed before comparing user plus system CPU. In one
+paired measurement, CPU fell from 18.178 to 7.904 seconds (56.5% reduction,
+40% target). If results vary, check for cold downloads and repeated installs.
+
 - **PYPOST-1770** — Map each migrated regression and documentation check to
   its new test and compare assertions, including converted test classes.
 - **PYPOST-1771** — Exercise success and timeout paths for bounded waits.
