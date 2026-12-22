@@ -77,8 +77,19 @@ Confirm all 16 cases passed before comparing user plus system CPU. In one
 paired measurement, CPU fell from 18.178 to 7.904 seconds (56.5% reduction,
 40% target). If results vary, check for cold downloads and repeated installs.
 
-- **PYPOST-1770** — Map each migrated regression and documentation check to
-  its new test and compare assertions, including converted test classes.
+**PYPOST-1770** — The parser suite now covers PYPOST-1261 validation,
+function attribution and hover metrics. The CI artifact suite covers uploads,
+retention and proof notes. Run both with the workflow helper import check.
+
+```bash
+modules="tests/test_template_expression_parser.py tests/test_agent_e2e_ci_failure_artifacts.py"
+make test-agent-e2e \
+  PYTEST_ARGS="--basetemp=$(mktemp -d) -q $modules tests/test_ci_workflow_yaml_helper.py"
+```
+
+The [migration map](../../ai-tasks/PYPOST-1770/30-development.md) identifies
+the new pytest cases, including separate P1 and P2 argument checks.
+
 - **PYPOST-1771** — Exercise success and timeout paths for bounded waits.
   Record the six audited skip conditions and how to enable each affected test.
 
@@ -2236,10 +2247,8 @@ see [agent_e2e_failure_artifacts.md](agent_e2e_failure_artifacts.md)
 § Live Artifacts UI proof for what to capture and
 `ai-tasks/PYPOST-911/live-proof-notes.md`. Details:
 [agent_e2e_failure_artifacts.md](agent_e2e_failure_artifacts.md).
-Locks: `tests/test_agent_e2e_ci_failure_upload_doc.py` (874),
-`tests/test_agent_e2e_ci_matrix_failure_upload_doc.py` (909),
-`tests/test_agent_e2e_ci_failure_retention_doc.py` (910),
-`tests/test_agent_e2e_ci_failure_artifacts_ui_proof_doc.py` (911).
+`tests/test_agent_e2e_ci_failure_artifacts.py` checks both upload jobs, retention,
+proof instructions and recapture notes (PYPOST-874, 909, 910, 911 and 933).
 
 ## CI dependency caching (PYPOST-311)
 

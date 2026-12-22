@@ -19,9 +19,7 @@ _WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "test.yml"
 _CONTRACT_MODULES = (
     "tests.test_ci_make_install_smoke_qt_runtime",
     "tests.test_ci_check_lock_job",
-    "tests.test_agent_e2e_ci_failure_upload_doc",
-    "tests.test_agent_e2e_ci_matrix_failure_upload_doc",
-    "tests.test_agent_e2e_ci_failure_retention_doc",
+    "tests.test_agent_e2e_ci_failure_artifacts",
 )
 
 
