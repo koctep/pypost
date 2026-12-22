@@ -203,7 +203,7 @@ class EnvPresenter(QObject):
     """Owns the environment selector: loading envs, propagating vars, and environment selection."""
 
     # Public signals
-    env_variables_changed = Signal(dict)
+    env_variables_changed = Signal(object)  # payload: dict[str, str]; see variable_propagation.md
     env_keys_changed = Signal(object)
     env_hidden_keys_changed = Signal(set)
     environments_loaded = Signal()

@@ -7,16 +7,17 @@ which coordinates transport, post-scripts, and history recording.
 
 ## Template rendering (PYPOST-410)
 
-URL templates are rendered **once per HTTP request** inside `HTTPClient.send_request()`:
+The URL to send is rendered **once per HTTP request** inside `HTTPClient.send_request()`:
 
 1. `render_string(request.url, variables)` resolves the URL once per send.
 2. `_prepare_request_kwargs(..., rendered_url=url)` reuses that value for the actual request.
 
-**Path segment rejection (PYPOST-1346 / PYPOST-1332):** Before headers, params, or body are
-prepared, `_prepare_request_kwargs` rejects a rendered URL whose path contains a whole
-segment exactly equal to `.` or `..`, or a blank segment other than the synthetic empty
-from an absolute path’s leading `/` (`ExecutionError` / `ErrorCategory.TEMPLATE`). No
-network dispatch occurs. See [HTTP Path Segment Rejection](http_path_segment_rejection.md).
+**Path segment rejection (PYPOST-1346 / PYPOST-1332 / PYPOST-1559):** Before headers, params, or
+body are prepared, `_prepare_request_kwargs` rejects a rendered URL whose path contains a whole
+segment exactly equal to `.` or `..`, or a blank segment (`ExecutionError` /
+`ErrorCategory.TEMPLATE`). No network dispatch occurs. A deliberate trailing slash is sent. If the
+path ends with `/`, the URL template is rendered a second time to tell it from a blank variable.
+See [HTTP Path Segment Rejection](http_path_segment_rejection.md).
 
 **SSE stream handling (PYPOST-430):** After the response arrives, GET requests with
 `Content-Type: text/event-stream` are routed to SSE probe parsing (`_handle_sse_response`).
@@ -66,6 +67,19 @@ Not every caller of `RequestService.execute()` records history. History requires
 activity telemetry lives in `McpActivityDialog` (PYPOST-141), not the history file. See
 [History asymmetry (product choice)](mcp_integration.md#history-asymmetry-product-choice-pypost-701)
 in `mcp_integration.md`.
+
+## Script variable updates
+
+`ScriptExecutor.execute()` returns *all* variables in resolved form when a script sets one, or when
+the script contains only whitespace. `RequestWorker.env_update` then merges them into the selected
+environment. `_without_traced` (`pypost/core/script_executor.py`) leaves out values that are still
+a [`TracedStr`](variable_propagation.md#value-types-of-resolved-variables), so the environment keeps
+their templates and a nested blank is still rejected on the next send.
+
+- `pypost.env.get()` still returns such a value. A value that the script sets, even a copy of a
+  traced one, is a plain string and is saved.
+- Other templated variables are still overwritten with their resolved values
+  ([PYPOST-1775](https://pypost.atlassian.net/browse/PYPOST-1775)).
 
 ## Error handling
 

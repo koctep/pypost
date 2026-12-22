@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -488,10 +489,11 @@ class TabsPresenter(QObject, TabsPresenterWorkerHandlers):
         )
         self._state_manager.set_open_tabs(open_ids)
 
-    def on_env_variables_changed(self, variables: dict) -> None:
+    def on_env_variables_changed(self, variables: Any) -> None:
         """React to env variable changes and push snapshots into open tabs.
 
-        Connected from EnvPresenter.env_variables_changed in main_window_signals.
+        Connected from EnvPresenter.env_variables_changed (payload: dict[str, str])
+        in main_window_signals.
         Caches variables for new tabs and calls set_variables on each tab.
         See doc/dev/variable_propagation.md.
         """

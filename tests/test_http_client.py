@@ -1079,11 +1079,8 @@ class TestHTTPClientBlankPathSegmentRejection(unittest.TestCase):
             f"expected path-segment rejection wording, got {exc!r}",
         )
 
-    def test_prepare_rejects_mid_path_and_trailing_blank_segments(self):
-        cases = (
-            "http://example.test/api/projects//issues",
-            "http://example.test/api/v4/projects/",
-        )
+    def test_prepare_rejects_mid_path_blank_segment(self):
+        cases = ("http://example.test/api/projects//issues",)
         for url in cases:
             with self.subTest(url=url):
                 req = RequestData(method="GET", url=url)

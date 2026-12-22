@@ -2,6 +2,7 @@
 import pytest
 import unittest
 
+from pypost.core.blank_trace import TracedStr
 from pypost.core.script_executor import ScriptContext, ScriptExecutor
 from pypost.models.models import RequestData
 from pypost.models.response import ResponseData
@@ -77,6 +78,21 @@ class TestScriptExecutor(unittest.TestCase):
         variables = {"x": "1"}
         updated, logs, err = ScriptExecutor.execute("   \n  ", self._req(), self._resp(), variables)
         self.assertIs(updated, variables)
+
+    def test_traced_values_are_left_out_of_updates(self):
+        variables = {"plain": "1", "link": TracedStr("a/"), "copy": TracedStr("b/")}
+        cases = (
+            ("  \n", {"plain": "1"}),
+            ("pypost.set('x', '2')", {"plain": "1", "x": "2"}),
+            ("pypost.set('copy', pypost.get('link'))", {"plain": "1", "copy": "a/"}),
+        )
+        for script, expected in cases:
+            with self.subTest(script=script):
+                updated, _logs, err = ScriptExecutor.execute(
+                    script, self._req(), self._resp(), variables
+                )
+                self.assertIsNone(err)
+                self.assertEqual(updated, expected)
 
     def test_script_with_variable_modification_returns_updated_vars(self):
         script = "pypost.set('token', 'abc123')"

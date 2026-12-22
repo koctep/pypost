@@ -46,6 +46,7 @@ flowchart LR
 | `function_expression_resolver.py` | Validates `{{func(...)}}`, safe dotted paths, and provides structured failure provenance (PYPOST-1120) |
 | `template_expression_types.py` | Shared `ValidationResult` and `ExpressionFailureProvenance` dataclasses (PYPOST-1120) |
 | `template_expression_tokenizer.py` | Shared `{{...}}` token patterns |
+| `blank_trace.py` | `BlankTraceMixin` (base class of `TemplateService`), `TracedStr`, and the blank trace (PYPOST-1559) |
 | `template_service_render.py` | Private render stages, metrics, and logging helpers (PYPOST-700) |
 
 See also [template_expression_functions.md](template_expression_functions.md) and
@@ -173,6 +174,22 @@ Strict rendering mode used by `HTTPClient` during outbound request preparation:
 
 See [template_failure_provenance.md](template_failure_provenance.md) for full details.
 
+### Trace render (PYPOST-1559)
+
+`TemplateService` inherits two methods from `BlankTraceMixin` (`pypost/core/blank_trace.py`). Both
+render a template again with a Jinja `finalize` hook that marks each expression whose output is
+empty or starts with `?` or `#`:
+
+- `has_deliberate_trailing_slash(content, variables, url) -> bool`: used by `HTTPClient`, only when
+  the path of the rendered URL ends with `/`.
+- `trace_value(content, variables, rendered) -> str`: used by `EnvironmentVariableResolver` for
+  each templated variable. Returns `rendered`, or a `TracedStr` if the trace contains a mark.
+
+The trace is *unknown* if the template contains `{%`, the rendered text contains `{{`, the trace
+render raises, or the trace without marks differs from the rendered text. The trace render does
+not resolve variables, and it emits no log event or metric. For how the result is used, see
+[Trailing slash decision](http_path_segment_rejection.md#trailing-slash-decision).
+
 ### `parse(content) -> AST`
 
 Parses template source for variable discovery (MCP secrets filtering). Uses the same
@@ -184,7 +201,8 @@ Exposes resolver validation without rendering. Used by tests and future authorin
 
 ### `clear_cache() -> None`
 
-Clears this instance's compiled-template LRU cache (`_compile_template.cache_clear()`). Added
+Clears this instance's two compiled-template LRU caches (`_compile_template` and
+`_compile_trace`). Added
 in PYPOST-1286 as a test-isolation hook; there is no production caller. Not logged on purpose:
 it has no inputs and no failure mode, and a log would add noise to every test teardown.
 
@@ -233,13 +251,14 @@ Audit date: 2026-06. **No migration required.** The PYPOST-15 debt item "move su
 ## Single Jinja2 Environment (PYPOST-146)
 
 Audit date: 2026-06. **Already satisfied.** Each `TemplateService` constructs one
-`jinja2.Environment` in `__init__` and stores it on `self.env`. Both runtime paths use that
-instance:
+`jinja2.Environment` in `__init__` and stores it on `self.env`. All render paths use that
+instance or an overlay of it:
 
 | Method | Jinja2 API | Env used |
 | --- | --- | --- |
 | `render_string` | `self.env.from_string(...).render(...)` | `self.env` |
 | `parse` | `self.env.parse(...)` | `self.env` |
+| Trace render | `self.env.overlay(finalize=...).from_string(...)` | Overlay that shares the globals of `self.env` |
 
 Production grep: the only `jinja2.Environment()` in `pypost/` is `template_service.py`.
 `FunctionRegistry.register_into_env` binds allow-listed callables on the same env.
@@ -263,6 +282,9 @@ template string content.
 | `lru_cache` on compile | Per `TemplateService` instance, `maxsize=256` |
 | `_render_with_jinja` | Uses `_compile_template(content)` |
 | Guard tests | `tests/test_template_service_caching_eval.py` |
+
+The trace render has a second cache of the same size, `_compile_trace`, because the `finalize` hook
+is compiled into the template.
 
 **Benchmark reference (PYPOST-455, local 2026-06-11):**
 

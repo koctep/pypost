@@ -46,12 +46,13 @@ ERROR_LOG_URL_MAX_LENGTH = 512
 TEMPLATE_ERROR_LOG_URL_PLACEHOLDER = "[invalid-url]"
 
 
-def _assert_no_dot_path_segments(url: str) -> None:
+def _assert_no_dot_path_segments(url: str, *, trailing_slash_is_deliberate: bool = False) -> None:
     """Raise ExecutionError for blank, '.', or '..' rendered URL path segments.
 
     An empty path (no path component after the authority) has no segments to
     inspect and is allowed (PYPOST-1534). The synthetic empty piece from an
-    absolute path's leading ``/`` is ignored. Any other empty segment
+    absolute path's leading ``/`` is ignored, and so is the last one if the
+    trailing slash is deliberate (PYPOST-1559). Any other empty segment
     (mid-path ``//`` or a trailing blank) is rejected (PYPOST-1332).
     Whole-segment ``.`` / ``..`` remain rejected (PYPOST-1346).
     Percent-encoded lookalikes such as ``%2e`` stay out of scope.
@@ -59,9 +60,12 @@ def _assert_no_dot_path_segments(url: str) -> None:
     path = urlsplit(url).path
     if path == "":
         return
-    for index, segment in enumerate(path.split("/")):
+    segments = path.split("/")
+    for index, segment in enumerate(segments):
         if segment == "":
             if index == 0 and path.startswith("/"):
+                continue
+            if trailing_slash_is_deliberate is True and 0 < index == len(segments) - 1:
                 continue
             raise ExecutionError(
                 category=ErrorCategory.TEMPLATE,
@@ -152,8 +156,9 @@ class HTTPClient:
             if rendered_url is not None
             else self._render_request_field(request_data.url, variables)
         )
+        deliberate = self._has_deliberate_trailing_slash(request_data.url, variables, url)
         try:
-            _assert_no_dot_path_segments(url)
+            _assert_no_dot_path_segments(url, trailing_slash_is_deliberate=deliberate)
         except ExecutionError as exc:
             event = (
                 "blank_path_segment_rejected"
@@ -221,6 +226,15 @@ class HTTPClient:
 
         resolved = ResolvedRequestFields(url=url, headers=dict(headers), body=body)
         return kwargs, resolved
+
+    def _has_deliberate_trailing_slash(
+        self, content: str, variables: Dict[str, str], url: str
+    ) -> bool:
+        """Ask for proof only when the path of a URL with a host ends with ``/``."""
+        parts, service = urlsplit(url), self._template_service
+        if parts.path.endswith("/") and parts.hostname and isinstance(service, TemplateService):
+            return service.has_deliberate_trailing_slash(content, variables, url)
+        return False
 
     def _render_request_field(self, content: str, variables: Dict[str, str]) -> str:
         """Render an outbound field, rejecting an invalid integer conversion."""
