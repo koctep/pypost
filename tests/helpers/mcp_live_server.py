@@ -6,7 +6,6 @@ import asyncio
 import logging
 import socket
 import threading
-import time
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
@@ -16,6 +15,7 @@ from pypost.core.mcp_server_impl import MCPServerImpl
 from pypost.core.request_service import ExecutionResult
 from pypost.core.server_bind import drain_pending_tasks
 from tests.helpers.port_allocation import allocate_bound_tcp_socket, allocate_tcp_port
+from tests.helpers.qt_wait import wait_for_port as wait_for_port
 
 logger = logging.getLogger(__name__)
 
@@ -25,17 +25,6 @@ _BIND_READY_TIMEOUT_SEC = 2.0
 
 def free_port() -> int:
     return allocate_tcp_port("127.0.0.1")
-
-
-def wait_for_port(host: str, port: int, timeout: float = 10.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise TimeoutError(f"MCP server did not listen on {host}:{port} within {timeout}s")
 
 
 class LiveMCPServer:

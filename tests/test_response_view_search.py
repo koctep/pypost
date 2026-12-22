@@ -4,10 +4,9 @@ import pytest
 
 from unittest.mock import MagicMock
 
-from PySide6.QtTest import QTest
-
 from pypost.models.response import ResponseData
 from pypost.ui.widgets.response_view import SEARCH_DEBOUNCE_MS, ResponseView
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -204,7 +203,10 @@ class TestResponseViewSearch:
             assert view.search_status_label.text() == ""
             view.search_input.setText("foo")
             assert view.search_status_label.text() == ""
-            QTest.qWait(SEARCH_DEBOUNCE_MS + 50)
+            wait_until(
+                lambda: view.search_status_label.text() == "1 of 3",
+                timeout=1 + SEARCH_DEBOUNCE_MS / 1000, condition_name="search debounce",
+            )
             assert view.search_status_label.text() == "1 of 3"
         finally:
             view.close()
@@ -215,7 +217,10 @@ class TestResponseViewSearch:
             body = ("z" * (100 * 1024 + 1)) + "foo bar foo baz foo"
             view.body_view.setPlainText(body)
             view.search_input.setText("foo")
-            QTest.qWait(SEARCH_DEBOUNCE_MS + 50)
+            wait_until(
+                lambda: view.search_status_label.text() == "1 of 3",
+                timeout=1 + SEARCH_DEBOUNCE_MS / 1000, condition_name="search debounce",
+            )
             assert view.search_status_label.text() == "1 of 3"
             view.search_input.clear()
             assert view.search_status_label.text() == ""

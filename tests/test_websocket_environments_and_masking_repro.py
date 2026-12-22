@@ -35,6 +35,7 @@ from typing import Optional
 from unittest.mock import patch
 
 import pytest
+
 from PySide6.QtWidgets import (
     QApplication,
     QPushButton,
@@ -76,6 +77,7 @@ from pypost.ui.widgets.websocket.composer import WebSocketComposer
 from pypost.ui.widgets.websocket.connection_editor import WebSocketConnectionEditor
 from pypost.ui.widgets.websocket.stream_view import StreamDetailPane
 from pypost.ui.widgets.websocket.websocket_tab import WebSocketTab
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -385,11 +387,10 @@ def test_sequence_runner_resolves_step_templates_dynamically(qapp: QApplication)
         ):
             ok = presenter.run_sequence("seq_login_sub")
             assert ok is True
-            import time
-            deadline = time.time() + 2.0
-            while len(sent_payloads) < 2 and time.time() < deadline:
-                qapp.processEvents()
-                time.sleep(0.01)
+            wait_until(
+                lambda: len(sent_payloads) >= 2, timeout=2, interval=0.01,
+                condition_name="both sequence payloads",
+            )
 
             # Sequence step 1 is preset_auth, step 2 is inline subscribe
             # Both must resolve templates

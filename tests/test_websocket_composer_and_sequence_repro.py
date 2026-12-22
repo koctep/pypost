@@ -22,7 +22,6 @@ Covers:
 from __future__ import annotations
 
 import logging
-import time
 from typing import Optional
 from unittest.mock import MagicMock
 
@@ -61,6 +60,7 @@ from pypost.ui.widgets.websocket.composer import WebSocketComposer
 from pypost.ui.widgets.websocket.presets_panel import WebSocketPresetsPanel
 from pypost.ui.widgets.websocket.websocket_tab import WebSocketTab
 from pypost.ui.presenters.websocket_presenter import WebSocketPresenter
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -430,10 +430,10 @@ class TestSequenceRunnerAsyncExecution:
         runner.run_sequence(plan=plan, controller=mock_controller)
 
         # Spin Qt event loop until finished (or bounded timeout)
-        deadline = time.time() + 5.0
-        while final_outcome is None and time.time() < deadline:
-            qapp.processEvents()
-            time.sleep(0.01)
+        wait_until(
+            lambda: final_outcome is not None, timeout=5, interval=0.01,
+            condition_name="sequence outcome",
+        )
 
         assert final_outcome is not None
         assert final_outcome.status == "completed"
@@ -477,17 +477,18 @@ class TestSequenceRunnerAsyncExecution:
         runner.run_sequence(plan=plan, controller=mock_controller)
 
         # Allow step 1 to execute
-        qapp.processEvents()
-        time.sleep(0.05)
-        qapp.processEvents()
+        wait_until(
+            lambda: mock_controller.send_text.called, timeout=1, interval=0.01,
+            condition_name="first sequence step",
+        )
 
         # Stop runner during step 2 delay
         runner.stop()
 
-        deadline = time.time() + 2.0
-        while final_outcome is None and time.time() < deadline:
-            qapp.processEvents()
-            time.sleep(0.01)
+        wait_until(
+            lambda: final_outcome is not None, timeout=2, interval=0.01,
+            condition_name="sequence outcome",
+        )
 
         assert final_outcome is not None
         assert final_outcome.status == "stopped"
@@ -516,10 +517,10 @@ class TestSequenceRunnerAsyncExecution:
 
         runner.run_sequence(plan=plan, controller=mock_controller)
 
-        deadline = time.time() + 2.0
-        while final_outcome is None and time.time() < deadline:
-            qapp.processEvents()
-            time.sleep(0.01)
+        wait_until(
+            lambda: final_outcome is not None, timeout=2, interval=0.01,
+            condition_name="sequence outcome",
+        )
 
         assert final_outcome is not None
         assert final_outcome.status == "failed"
@@ -816,8 +817,10 @@ class TestWebSocketObservabilityLogging:
             assert started is True
 
             # Allow zero-delay step to execute
-            time.sleep(0.01)
-            qapp.processEvents()
+            wait_until(
+                lambda: not runner.is_running, timeout=1, interval=0.01,
+                condition_name="zero-delay sequence finished",
+            )
 
             # Test stop logging
             runner._is_running = True

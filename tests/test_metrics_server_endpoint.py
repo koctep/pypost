@@ -4,7 +4,6 @@ import pytest
 
 import asyncio
 import socket
-import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +12,7 @@ from starlette.testclient import TestClient
 
 from pypost.core.metrics_registry import MetricsRegistry
 from pypost.core.metrics_server import MetricsServer
+from tests.helpers.qt_wait import wait_for_port
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -25,17 +25,6 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-
-def _wait_listening(host: str, port: int, timeout: float = 10.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.5):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise TimeoutError(f"server did not listen on {host}:{port}")
 
 
 class TestMetricsServerHttpEndpoint(unittest.TestCase):
@@ -80,9 +69,9 @@ class TestMetricsServerLifecycle(unittest.TestCase):
         port2 = _free_port()
         server.start_server("127.0.0.1", port1)
         try:
-            _wait_listening("127.0.0.1", port1)
+            wait_for_port("127.0.0.1", port1)
             server.start_server("127.0.0.1", port2)
-            _wait_listening("127.0.0.1", port2)
+            wait_for_port("127.0.0.1", port2)
         finally:
             server.stop_server()
 

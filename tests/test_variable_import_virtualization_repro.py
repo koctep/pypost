@@ -47,6 +47,7 @@ from pypost.ui.dialogs.import_collection_variables_dialog import (
     COL_STRATEGY,
     ImportCollectionVariablesDialog,
 )
+from tests.helpers.qt_wait import wait_past_timer, wait_until
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +56,11 @@ pytestmark = [pytest.mark.timeout(30)]
 
 def _wait_for_manifest_discovery(dialog: Any, qapp: Any, timeout_s: float = 5.0) -> None:
     """Wait until async library catalog discovery finishes (PYPOST-1424)."""
-    deadline = time.monotonic() + timeout_s
-    while getattr(dialog, "_active_discovery_worker", None) is not None:
-        if time.monotonic() >= deadline:
-            break
-        qapp.processEvents()
-        time.sleep(0.02)
-    for _ in range(5):
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(
+        lambda: getattr(dialog, "_active_discovery_worker", None) is None,
+        timeout=timeout_s, interval=0.02, condition_name="manifest discovery",
+    )
+    qapp.processEvents()
 
 
 @pytest.mark.timeout(30)
@@ -289,10 +286,10 @@ def test_non_blocking_remote_collection_fetch(qapp: Any) -> None:
         assert dialog.cancel_loading_btn.isEnabled(), "Cancel button must be enabled during fetch"
 
         # Bounded wait for worker to complete
-        deadline = time.monotonic() + 5.0
-        while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
+        wait_until(
+            lambda: dialog._active_fetch_worker is None,
+            timeout=5.0, interval=0.02, condition_name="collection fetch idle",
+        )
 
         assert not dialog.loading_container.isVisible(), (
             "Loading container must hide on completion"
@@ -368,18 +365,12 @@ def test_generation_race_protection_discards_stale_responses(qapp: Any) -> None:
         assert gen_2 > gen_1, "Fetch generation must increment when switching collections"
 
         # Bounded wait for both background workers to finish
-        deadline = time.monotonic() + 5.0
-        while (
-            dialog._active_fetch_worker is not None
-            or mock_service.read_collection.call_count < 2
-        ) and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
-
-        # Allow any pending Qt events/signals to flush
-        for _ in range(5):
-            qapp.processEvents()
-            time.sleep(0.05)
+        wait_until(
+            lambda: dialog._active_fetch_worker is None
+            and mock_service.read_collection.call_count >= 2,
+            timeout=5, interval=0.02, condition_name="superseding fetch",
+        )
+        wait_past_timer(250)  # Preserve the late response observation window.
 
         # The table must contain ColB variables and NOT ColA variables
         assert dialog.vars_table.model().rowCount() == 1
@@ -403,8 +394,7 @@ def test_generation_race_protection_discards_stale_responses(qapp: Any) -> None:
         assert dialog._fetch_generation > gen_3, "Cancelling must increment generation token"
 
         # Wait out ColA delayed worker
-        time.sleep(0.4)
-        qapp.processEvents()
+        wait_past_timer(400)
         # Stale response must be dropped; table should not be populated with ColA
         assert dialog.vars_table.model().rowCount() == 0 or dialog.vars_table.model().data(
             dialog.vars_table.model().index(0, COL_NAME), Qt.ItemDataRole.DisplayRole
@@ -468,10 +458,10 @@ def test_non_modal_error_handling_and_retry(qapp: Any) -> None:
         dialog.collection_combo.setCurrentIndex(1)
 
         # Wait for worker to fail
-        deadline = time.monotonic() + 5.0
-        while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
+        wait_until(
+            lambda: dialog._active_fetch_worker is None,
+            timeout=5.0, interval=0.02, condition_name="collection fetch idle",
+        )
 
         # Dialog must remain open and non-modal error displayed
         assert dialog.isVisible(), "Dialog must remain open when network fetch fails"
@@ -486,10 +476,10 @@ def test_non_modal_error_handling_and_retry(qapp: Any) -> None:
         dialog.retry_fetch_btn.click()
 
         # Wait for retry to finish
-        deadline = time.monotonic() + 5.0
-        while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
+        wait_until(
+            lambda: dialog._active_fetch_worker is None,
+            timeout=5.0, interval=0.02, condition_name="collection fetch idle",
+        )
 
         # After successful retry, error banner must hide and variables load
         assert not dialog.error_container.isVisible(), (

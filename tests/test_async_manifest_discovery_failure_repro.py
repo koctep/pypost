@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,19 +20,9 @@ from pypost.ui.dialogs.import_collection_variables_dialog import (
     ImportCollectionVariablesDialog,
 )
 from pypost.ui.workers.manifest_discovery_worker import ManifestDiscoveryWorker
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = [pytest.mark.timeout(30)]
-
-
-def _wait_until(predicate: Any, qapp: Any, timeout_s: float = 5.0) -> bool:
-    """Bounded wait loop processing Qt events."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        qapp.processEvents()
-        time.sleep(0.02)
-    return bool(predicate())
 
 
 def _build_test_dialog(
@@ -91,11 +80,11 @@ def test_list_connections_network_and_os_faults(
         try:
             with caplog.at_level(logging.WARNING):
                 # Wait for discovery failure to be received and processed
-                assert _wait_until(
+                wait_until(
                     lambda: dialog.discovery_error_container.isVisible(),
-                    qapp,
-                    timeout_s=5.0,
-                ), f"discovery_error_container must be shown for {type(fault).__name__}"
+                    timeout=5, interval=0.02,
+                    condition_name=f"error banner for {type(fault).__name__}",
+                )
 
                 # Discovery error banner assertions
                 assert dialog.discovery_error_container.isVisible()
@@ -156,11 +145,11 @@ def test_list_manifest_collections_partial_failure(qapp: Any) -> None:
 
     dialog = _build_test_dialog(mock_service)
     try:
-        assert _wait_until(
+        wait_until(
             lambda: dialog.discovery_error_container.isVisible(),
-            qapp,
-            timeout_s=5.0,
-        ), "discovery_error_container must be displayed on mid-stream fault"
+            timeout=5, interval=0.02,
+            condition_name="discovery_error_container must be displayed on mid-stream fault",
+        )
 
         # Verify error feedback
         assert "Mid-stream catalog drop on conn_2" in dialog.discovery_error_label.text()
@@ -210,11 +199,11 @@ def test_discovery_fail_then_recover_end_to_end_retry(
         dialog = _build_test_dialog(mock_service)
         try:
             # 1. Wait for initial failure
-            assert _wait_until(
+            wait_until(
                 lambda: dialog.discovery_error_container.isVisible(),
-                qapp,
-                timeout_s=5.0,
-            ), "discovery_error_container must be displayed on initial failure"
+                timeout=5, interval=0.02,
+                condition_name="discovery_error_container must be displayed on initial failure",
+            )
             assert "Server offline" in dialog.discovery_error_label.text()
 
             # Observability check: initial failure log
@@ -248,14 +237,14 @@ def test_discovery_fail_then_recover_end_to_end_retry(
             )
 
             # 4. Wait for retry discovery to finish and populate combo
-            assert _wait_until(
+            wait_until(
                 lambda: any(
                     "RemoteCol" in dialog.collection_combo.itemText(i)
                     for i in range(dialog.collection_combo.count())
                 ),
-                qapp,
-                timeout_s=5.0,
-            ), "Remote collection must appear in combo after retry recovery"
+                timeout=5, interval=0.02,
+                condition_name="Remote collection must appear in combo after retry recovery",
+            )
 
             # Observability check: recovery completed log
             assert any(
@@ -494,11 +483,11 @@ def test_workspace_collections_fully_functional_during_discovery_failure(
     )
     try:
         # Wait for discovery failure to complete
-        assert _wait_until(
+        wait_until(
             lambda: dialog.discovery_error_container.isVisible(),
-            qapp,
-            timeout_s=5.0,
-        ), "discovery_error_container must be shown"
+            timeout=5, interval=0.02,
+            condition_name="discovery_error_container must be shown",
+        )
 
         # Workspace collection must remain selected
         assert dialog.collection_combo.currentIndex() == 0
@@ -594,11 +583,11 @@ def test_dialog_close_during_discovery_failure_clean_teardown(qapp: Any) -> None
 
     dialog2 = _build_test_dialog(mock_service_fail)
     try:
-        assert _wait_until(
+        wait_until(
             lambda: dialog2.discovery_error_container.isVisible(),
-            qapp,
-            timeout_s=5.0,
-        ), "discovery_error_container must be shown"
+            timeout=5, interval=0.02,
+            condition_name="discovery_error_container must be shown",
+        )
 
         # Close dialog
         dialog2.close()

@@ -37,6 +37,7 @@ from tests.helpers.remote_collection_faults import (
     build_library_service,
     slow_drip_collection_side_effect,
 )
+from tests.helpers.qt_wait import wait_past_timer, wait_until
 
 logger = logging.getLogger(__name__)
 
@@ -48,25 +49,19 @@ DIALOG_LOGGER = "pypost.ui.dialogs.import_collection_variables_dialog"
 
 
 def _wait_for_manifest_discovery(dialog: Any, qapp: Any, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while getattr(dialog, "_active_discovery_worker", None) is not None:
-        if time.monotonic() >= deadline:
-            break
-        qapp.processEvents()
-        time.sleep(0.02)
-    for _ in range(5):
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(
+        lambda: getattr(dialog, "_active_discovery_worker", None) is None,
+        timeout=timeout_s, interval=0.02, condition_name="manifest discovery",
+    )
+    qapp.processEvents()
 
 
 def _wait_for_fetch_idle(dialog: Any, qapp: Any, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-        qapp.processEvents()
-        time.sleep(0.02)
-    for _ in range(5):
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(
+        lambda: dialog._active_fetch_worker is None,
+        timeout=timeout_s, interval=0.02, condition_name="collection fetch idle",
+    )
+    qapp.processEvents()
 
 
 def _open_dialog(
@@ -320,9 +315,7 @@ def test_slow_drip_supersession_on_collection_change(qapp: Any) -> None:
 
         # Wait for all workers to settle
         _wait_for_fetch_idle(dialog, qapp)
-        for _ in range(10):
-            qapp.processEvents()
-            time.sleep(0.01)
+        wait_past_timer(100)  # Keep observing for stale responses from RemoteA.
 
         assert not dialog.error_container.isVisible(), "Supersession must not trigger error banner"
         assert not dialog.loading_container.isVisible(), "Loading chrome must hide"

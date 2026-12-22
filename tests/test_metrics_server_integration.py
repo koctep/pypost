@@ -3,7 +3,6 @@
 import pytest
 
 import socket
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -15,6 +14,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from pypost.core.qt.metrics import MetricsManager
+from tests.helpers.qt_wait import wait_for_port
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -23,17 +23,6 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-
-def _wait_for_port(host: str, port: int, timeout: float = 10.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise TimeoutError(f"Metrics server did not listen on {host}:{port} within {timeout}s")
 
 
 def _fetch_metrics_http(
@@ -74,7 +63,7 @@ class TestMetricsServerHttpIntegration(unittest.TestCase):
         self._port = _free_port()
         self._metrics = MetricsManager()
         self._metrics.start_server(self._host, self._port)
-        _wait_for_port(self._host, self._port)
+        wait_for_port(self._host, self._port)
 
     def tearDown(self) -> None:
         self._metrics.stop_server()
@@ -101,7 +90,7 @@ class TestMetricsServerMcpIntegration(unittest.TestCase):
         self._port = _free_port()
         self._metrics = MetricsManager()
         self._metrics.start_server(self._host, self._port)
-        _wait_for_port(self._host, self._port)
+        wait_for_port(self._host, self._port)
 
     def tearDown(self) -> None:
         self._metrics.stop_server()

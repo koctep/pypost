@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 from PySide6.QtCore import QCoreApplication
-from PySide6.QtTest import QTest
 
 from pypost.agent import AgentAppSession, find_widget
 from pypost.fixtures.agent_e2e_http import (
@@ -47,6 +46,7 @@ from tests.helpers.agent_e2e_response_panel import (
     subtree_by_name,
 )
 from tests.helpers.agent_e2e_send_settle import wait_response_after_send
+from tests.helpers.qt_wait import wait_past_timer
 
 pytestmark = [
     pytest.mark.timeout(60),
@@ -185,7 +185,7 @@ def test_agent_e2e_presentation_matrix_cell(
             ),
             diagnostics_extra={"cell": cell_id},
         )
-        QTest.qWait(_CHUNK_FLUSH_SETTLE_MS)
+        wait_past_timer(_CHUNK_FLUSH_SETTLE_MS)
         snap = session.ui_snapshot()
 
     panel = subtree_by_name(snap, RESPONSE_PANEL)

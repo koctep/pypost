@@ -383,11 +383,7 @@ def test_port_collision_detection_and_graceful_recovery(
                 harness.registry.start(srv2_id)
 
                 # Wait for Server 2 to transition to failed state
-                deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline:
-                    if harness.registry.status(srv2_id).state == "failed":
-                        break
-                    time.sleep(0.05)
+                assert harness.registry.wait_for_state(srv2_id, "failed", timeout=10.0)
 
                 srv2_status = harness.registry.status(srv2_id)
                 assert srv2_status.state == "failed"

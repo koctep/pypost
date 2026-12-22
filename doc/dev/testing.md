@@ -90,11 +90,43 @@ make test-agent-e2e \
 The [migration map](../../ai-tasks/PYPOST-1770/30-development.md) identifies
 the new pytest cases, including separate P1 and P2 argument checks.
 
-- **PYPOST-1771** — Exercise success and timeout paths for bounded waits.
-  Record the six audited skip conditions and how to enable each affected test.
-
 For each change, verify explicit timeout markers and run `make test`,
 `make test-cov` and `make lint`.
+
+### Bounded waits and conditional skips (PYPOST-1771)
+
+Use `tests.helpers.qt_wait.wait_until` on the event-loop thread for observable
+progress. Supply a timeout in seconds and a useful `condition_name`. For late
+writes or forbidden replies, use `wait_past_timer` with a window in milliseconds
+longer than the timer under test. Check the final state after that window.
+Keep deliberate latency in slow-worker fixtures and sampling intervals in
+event-loop latency measurements. Worker threads should use bounded events
+or joins to coordinate independently of Qt.
+
+Run the presenter module in file order to check teardown between cases.
+The helper and listener suites exercise delayed success and expiry.
+
+```bash
+make test WORKERS=2 PYTEST_ARGS='tests/test_tabs_presenter_response_display.py -m "not slow"'
+modules="tests/test_ui_wait.py tests/test_mcp_live_server_port_bind_repro.py"
+make test WORKERS=2 PYTEST_ARGS="$modules -m \"not slow\""
+```
+
+On `UiWaitTimeoutError`, inspect `condition`, `timeout_s` and `diagnostics`.
+For listener failures, check whether the reported host and port reached the
+listening state. A successful socket bind alone does not establish readiness.
+
+The six files in the PYPOST-1615 audit contain conditional skips. The gates
+apply to individual cases except for the IPv6 wire module.
+
+| File under `tests/` | Skip trigger and how to run |
+| --- | --- |
+| `integration/test_git_cancel_process_tree.py` | Both cancellation tests require Git on PATH. Use a Linux host with procfs and run the slow tests. |
+| `test_collection_import_decode.py` | The oversized integer case skips with a disabled digit cap. Run with `PYTHONINTMAXSTRDIGITS=4300`. |
+| `test_jira_mcp_live_smoke.py` | The live case skips by default. In a protected environment set `PYPOST_LIVE_JIRA_SMOKE=1`, provide `JIRA_BASE_URL`, `JIRA_CREDENTIALS` and `JIRA_PROJECT_KEY`, then use `make test-jira-mcp-live`. Invalid enabled configuration fails. |
+| `test_lockfile_verification.py` | The lock check skips without executable `uv`. Provide it on PATH or in `.venv/bin/uv`. |
+| `test_mcp_standalone_wire_ipv6.py` | The entire module requires working IPv6 loopback. Enable `::1` binding on the runner. |
+| `test_server_bind_errno.py` | Three IPv6 cases skip when loopback bind fails. Enable `::1` and allow local socket binding. |
 
 ## Reproducible test environment (PYPOST-465)
 

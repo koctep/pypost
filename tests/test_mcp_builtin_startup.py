@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import anyio
 from PySide6.QtCore import QCoreApplication
 import pytest
-import time
 
 from pypost.core.builtin_collections import BuiltinCollectionView
 from pypost.core.library_connection_store import LibraryConnectionStore
@@ -24,6 +23,7 @@ from pypost.models.settings import AppSettings, McpServerConfiguration
 from pypost.ui.mcp_server_controller import McpServerSettingsController
 from tests.helpers.mcp_live_server import free_port, wait_for_port
 from tests.test_mcp_server_integration import _mcp_list_tools
+from tests.helpers.qt_wait import wait_until
 
 
 pytestmark = pytest.mark.timeout(30)
@@ -561,10 +561,8 @@ def test_daemon_runtime_starts_builtin_server_without_library_service(tmp_path: 
     try:
         runtime.start()
         app = QCoreApplication.instance() or QCoreApplication([])
-        deadline = time.monotonic() + 5.0
-        while not runtime.is_ready and time.monotonic() < deadline:
-            app.processEvents()
-            time.sleep(0.05)
+        wait_until(lambda: runtime.is_ready, timeout=5, condition_name="MCP startup")
+        app.processEvents()
         assert runtime.is_ready
         assert runtime.exit_code == 0
         wait_for_port("127.0.0.1", port)
@@ -707,4 +705,3 @@ def test_builtin_server_observability_and_logging(caplog: pytest.LogCaptureFixtu
             "mcp_registry_status instance_id=bad-builtin-obs state=failed" in r.message
             for r in fail_logs
         )
-

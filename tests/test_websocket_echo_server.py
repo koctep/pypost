@@ -21,6 +21,7 @@ from tests.websocket_echo_server import (
     ServerBehavior,
     ServerBehaviorConfig,
 )
+from tests.helpers.qt_wait import wait_past_timer
 
 pytestmark = pytest.mark.timeout(15)
 
@@ -268,10 +269,7 @@ def test_behavior_silent_server_suppresses_replies(qapp) -> None:
         )
 
         # Confirm no reply was sent
-        deadline = time.monotonic() + 0.1
-        while time.monotonic() < deadline:
-            QCoreApplication.processEvents()
-            time.sleep(0.01)
+        wait_past_timer(100)
         assert len(received_texts) == 0
         assert server.received_text_messages == ["Heartbeat Ping"]
     finally:

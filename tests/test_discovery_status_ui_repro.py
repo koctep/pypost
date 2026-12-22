@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -37,19 +36,9 @@ from pypost.models.models import Collection, Environment
 from pypost.ui.dialogs.import_collection_variables_dialog import (
     ImportCollectionVariablesDialog,
 )
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = [pytest.mark.timeout(30)]
-
-
-def _wait_until(predicate: Any, qapp: Any, timeout_s: float = 5.0) -> bool:
-    """Bounded wait loop processing Qt events."""
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        qapp.processEvents()
-        time.sleep(0.02)
-    return bool(predicate())
 
 
 def _build_test_dialog(
@@ -226,11 +215,11 @@ def test_discovery_error_does_not_pollute_fetch_error_container(qapp: Any) -> No
     dialog = _build_test_dialog(mock_service)
     try:
         # Await discovery worker completion
-        assert _wait_until(
+        wait_until(
             lambda: getattr(dialog, "_active_discovery_worker", None) is None,
-            qapp,
-            timeout_s=5.0,
-        ), "Discovery worker should complete with error"
+            timeout=5, interval=0.02,
+            condition_name="Discovery worker should complete with error",
+        )
 
         # Dedicated discovery error container must be visible
         assert hasattr(dialog, "discovery_error_container"), (
@@ -348,12 +337,12 @@ def test_discovery_retry_triggers_rediscovery_not_fetch(qapp: Any) -> None:
     dialog = _build_test_dialog(mock_service)
     try:
         # Wait for initial failure
-        assert _wait_until(
+        wait_until(
             lambda: getattr(dialog, "_active_discovery_worker", None) is None
             and len(calls) == 1,
-            qapp,
-            timeout_s=5.0,
-        ), "Initial discovery must run and fail"
+            timeout=5, interval=0.02,
+            condition_name="Initial discovery must run and fail",
+        )
 
         assert hasattr(dialog, "retry_discovery_btn"), (
             "Dialog must define self.retry_discovery_btn"
@@ -373,11 +362,11 @@ def test_discovery_retry_triggers_rediscovery_not_fetch(qapp: Any) -> None:
         )
 
         # Wait for second discovery call to succeed
-        assert _wait_until(
+        wait_until(
             lambda: len(calls) == 2,
-            qapp,
-            timeout_s=5.0,
-        ), "Retry must trigger a second list_connections call"
+            timeout=5, interval=0.02,
+            condition_name="Retry must trigger a second list_connections call",
+        )
 
         # Fetch worker must never have been spawned
         assert getattr(dialog, "_active_fetch_worker", None) is None, (
@@ -496,11 +485,11 @@ def test_discovery_observability_lifecycle_events(
     with caplog.at_level(logging.INFO, logger=dialog_logger):
         dialog = _build_test_dialog(mock_service)
         try:
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(dialog, "_active_discovery_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
-            ), "Discovery worker should complete"
+                timeout=5, interval=0.02,
+                condition_name="Discovery worker should complete",
+            )
 
             # Check started and completed logs
             assert "collection_variable_manifest_discovery_started gen=1" in caplog.text
@@ -517,10 +506,10 @@ def test_discovery_observability_lifecycle_events(
                 in caplog.text
             )
 
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(dialog, "_active_discovery_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
+                timeout=5, interval=0.02,
+                condition_name="worker idle",
             )
 
             # Trigger cancel on subsequent round
@@ -541,11 +530,11 @@ def test_discovery_observability_lifecycle_events(
     with caplog.at_level(logging.WARNING, logger=dialog_logger):
         fail_dialog = _build_test_dialog(fail_service)
         try:
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(fail_dialog, "_active_discovery_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
-            ), "Discovery worker should complete with error"
+                timeout=5, interval=0.02,
+                condition_name="Discovery worker should complete with error",
+            )
 
             assert "collection_variable_manifest_discovery_failed" in caplog.text
             assert "Manifest discovery unreachable" in caplog.text
@@ -595,11 +584,11 @@ def test_remote_fetch_observability_lifecycle_events(
                 in caplog.text
             )
 
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(dialog, "_active_fetch_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
-            ), "Fetch worker should complete"
+                timeout=5, interval=0.02,
+                condition_name="Fetch worker should complete",
+            )
 
             assert "collection_variable_remote_fetch_completed" in caplog.text
             assert "collection_name=RemoteCol vars_count=1" in caplog.text
@@ -616,10 +605,10 @@ def test_remote_fetch_observability_lifecycle_events(
                 in caplog.text
             )
 
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(dialog, "_active_fetch_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
+                timeout=5, interval=0.02,
+                condition_name="worker idle",
             )
 
             # Cancel fetch
@@ -647,11 +636,11 @@ def test_remote_fetch_observability_lifecycle_events(
         fail_dialog = _build_test_dialog(fail_service)
         try:
             fail_dialog._start_fetch_remote_collection("conn_1", "corrupted.json")
-            assert _wait_until(
+            wait_until(
                 lambda: getattr(fail_dialog, "_active_fetch_worker", None) is None,
-                qapp,
-                timeout_s=5.0,
-            ), "Fetch worker should complete with error"
+                timeout=5, interval=0.02,
+                condition_name="Fetch worker should complete with error",
+            )
 
             assert "collection_variable_remote_fetch_failed" in caplog.text
             assert "Remote collection corrupted" in caplog.text
