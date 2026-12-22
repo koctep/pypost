@@ -487,7 +487,16 @@ def _materialize_prewarmed_venv(ws: Path) -> None:
 
 @pytest.fixture(scope="class")
 def make_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    ws = tmp_path_factory.mktemp("ws")
+    return _new_workspace(tmp_path_factory.mktemp("ws"))
+
+
+@pytest.fixture
+def bare_workspace(tmp_path: Path) -> Path:
+    """Start an installation scenario without stamps from earlier tests."""
+    return _new_workspace(tmp_path)
+
+
+def _new_workspace(ws: Path) -> Path:
     shutil.copy(MAKEFILE, ws / "Makefile")
     scripts_dir = ws / "scripts"
     scripts_dir.mkdir()

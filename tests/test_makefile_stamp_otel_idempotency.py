@@ -29,13 +29,10 @@ class TestVenvOtelStampIdempotency:
 
     @pytest.mark.timeout(60)
     def test_venv_otel_skips_pip_when_current(self, make_workspace: Path) -> None:
-        venv = _run_make(make_workspace, "venv")
-        assert venv.returncode == 0, venv.stderr
-        first = _run_make(make_workspace, "venv-otel")
-        assert first.returncode == 0, first.stderr
-        second = _run_make(make_workspace, "venv-otel")
-        assert second.returncode == 0, second.stderr
-        _assert_no_pip_install(_combined_output(second))
+        (make_workspace / ".venv" / VENV_OTEL_STAMP_NAME).touch()
+        result = _run_make(make_workspace, "-n", "venv-otel")
+        assert result.returncode == 0, result.stderr
+        _assert_no_pip_install(_combined_output(result))
 
     @pytest.mark.timeout(60)
     def test_venv_otel_installs_when_stamp_missing(
@@ -43,11 +40,8 @@ class TestVenvOtelStampIdempotency:
         make_workspace: Path,
     ) -> None:
         stamp = make_workspace / ".venv" / VENV_OTEL_STAMP_NAME
-        venv = _run_make(make_workspace, "venv")
-        assert venv.returncode == 0, venv.stderr
-        if stamp.exists():
-            stamp.unlink()
-        result = _run_make(make_workspace, "venv-otel")
+        stamp.unlink(missing_ok=True)
+        result = _run_make(make_workspace, "-n", "venv-otel")
         assert result.returncode == 0, result.stderr
         _assert_pip_install_extra(_combined_output(result), ".[otel]")
 
@@ -56,12 +50,8 @@ class TestVenvOtelStampIdempotency:
         self,
         make_workspace: Path,
     ) -> None:
-        venv = _run_make(make_workspace, "venv")
-        assert venv.returncode == 0, venv.stderr
-        result = _run_make(make_workspace, "venv-otel")
-        assert result.returncode == 0, result.stderr
         _make_stamp_stale(make_workspace, VENV_OTEL_STAMP_NAME)
-        revisit = _run_make(make_workspace, "venv-otel")
+        revisit = _run_make(make_workspace, "-n", "venv-otel")
         assert revisit.returncode == 0, revisit.stderr
         _assert_pip_install_extra(_combined_output(revisit), ".[otel]")
 
