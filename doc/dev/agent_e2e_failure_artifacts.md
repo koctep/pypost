@@ -185,10 +185,8 @@ existed (e.g. install / non-fixture fail), the upload step ignores a
 missing path.
 
 Local diagnosis still uses files on disk under the documented root.
-Contract locks: `tests/test_agent_e2e_ci_failure_upload_doc.py` (874),
-`tests/test_agent_e2e_ci_matrix_failure_upload_doc.py` (909),
-`tests/test_agent_e2e_ci_failure_retention_doc.py` (910),
-`tests/test_agent_e2e_ci_failure_artifacts_ui_proof_doc.py` (911).
+`tests/test_agent_e2e_ci_failure_artifacts.py` checks both upload jobs, retention,
+proof instructions and recapture notes (PYPOST-874, 909, 910, 911 and 933).
 
 ### Live Artifacts UI proof (PYPOST-911) — DEFER
 
