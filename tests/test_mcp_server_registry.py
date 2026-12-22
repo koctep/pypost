@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import anyio
@@ -18,6 +17,7 @@ from pypost.models.response import ResponseData
 from pypost.models.settings import AppSettings, McpServerConfiguration
 from tests.helpers.mcp_live_server import free_port, wait_for_port
 from tests.test_mcp_server_integration import _mcp_call_tool, _mcp_list_tools
+from tests.helpers.qt_wait import wait_until
 
 
 pytestmark = pytest.mark.timeout(120)
@@ -27,13 +27,9 @@ def _wait_until_not_running(
     registry: MCPServerRegistry, instance_id: str, timeout: float = 2.0
 ) -> None:
     """Bounded poll until the instance reports not running after a failed start."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not registry.is_running(instance_id):
-            return
-        time.sleep(0.02)
-    assert not registry.is_running(instance_id), (
-        f"{instance_id} still running after {timeout}s settle wait"
+    wait_until(
+        lambda: not registry.is_running(instance_id), timeout=timeout, interval=0.02,
+        condition_name=f"{instance_id} stopped",
     )
 
 
@@ -96,14 +92,14 @@ def _mcp_url(port: int) -> str:
 
 
 def _wait_for_port_to_close(port: int, timeout: float = 5.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    def closed() -> bool:
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                time.sleep(0.05)
+                return False
         except OSError:
-            return
-    raise AssertionError(f"MCP server still listens on replaced port {port}")
+            return True
+
+    wait_until(closed, timeout=timeout, condition_name=f"port {port} closed")
 
 
 def test_instances_expose_only_their_selected_tools_and_environment_snapshots():
@@ -298,12 +294,10 @@ def test_failed_bind_clears_server_thread_after_worker_exits():
         _wait_until_not_running(registry, "beta-server")
         manager = registry.manager_for("beta-server")
 
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            thread = manager._server_thread
-            if thread is None or not thread.is_alive():
-                break
-            time.sleep(0.02)
+        wait_until(
+            lambda: manager._server_thread is None,
+            timeout=2, interval=0.02, condition_name="failed server thread released",
+        )
 
         # Desired: worker clears its own ref on exit (asserts worker cleared
         # _server_thread after failed bind).

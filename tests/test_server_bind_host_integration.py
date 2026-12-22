@@ -6,14 +6,12 @@ import re
 import shutil
 import socket
 import subprocess
-import time
 import unittest
 from dataclasses import dataclass
 
-from PySide6.QtCore import QCoreApplication
-
 from pypost.core.qt.metrics import MetricsManager
 from pypost.core.qt.mcp_server import MCPServerManager
+from tests.helpers.qt_wait import wait_for_port
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -35,17 +33,6 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
-
-def _wait_for_listen(host: str, port: int, timeout: float = 10.0) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        QCoreApplication.processEvents()
-        try:
-            with socket.create_connection((host, port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise TimeoutError(f"Server did not listen on {host}:{port} within {timeout}s")
 
 def _listen_addresses_for_port(port: int) -> set[str]:
     if shutil.which("lsof") is None:
@@ -91,7 +78,7 @@ class TestMcpServerBindHost(unittest.TestCase):
         manager = MCPServerManager()
         manager.start_server(port, [], host=case.bind_host)
         try:
-            _wait_for_listen(case.client_host, port)
+            wait_for_port(case.client_host, port)
             _assert_listen_address(port, case.expected_listen)
         finally:
             manager.stop_server()
@@ -116,7 +103,7 @@ class TestMetricsServerBindHost(unittest.TestCase):
         manager = MetricsManager()
         manager.start_server(case.bind_host, port)
         try:
-            _wait_for_listen(case.client_host, port)
+            wait_for_port(case.client_host, port)
             _assert_listen_address(port, case.expected_listen)
         finally:
             manager.stop_server()

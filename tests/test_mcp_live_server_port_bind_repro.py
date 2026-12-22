@@ -106,3 +106,15 @@ def test_live_mcp_server_starts_when_allocated_port_stolen_before_listen(
             holder.close()
 
     assert calls["n"] >= 2, "expected bind retry after the stolen first reservation"
+
+
+@pytest.mark.timeout(5)
+def test_wait_for_port_requires_a_listener() -> None:
+    """A reserved port must time out until the same socket starts listening."""
+    host = "127.0.0.1"
+    with allocate_bound_tcp_socket(host) as sock:
+        port = sock.getsockname()[1]
+        with pytest.raises(TimeoutError, match=f"listener {host}:{port}"):
+            live_mod.wait_for_port(host, port, timeout=0.1)
+        sock.listen(1)
+        live_mod.wait_for_port(host, port, timeout=1)

@@ -11,11 +11,12 @@ import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QCoreApplication, QEvent
 
 from pypost.models.response import ResponseData
 from pypost.models.settings import AppSettings
 from pypost.ui.presenters.tabs_presenter import TabsPresenter
+from tests.helpers.qt_wait import wait_past_timer, wait_until
 from tests.test_tabs_presenter import (
     FakeRequestManager,
     FakeStateManager,
@@ -36,7 +37,14 @@ def presenter_with_tab(qapp):
     req = _make_request("r1", "Test", "PUT")
     presenter.add_new_tab(req)
     tab = presenter.widget.widget(0)
-    return presenter, tab
+    try:
+        yield presenter, tab
+    finally:
+        presenter._discard_chunk_buffer(tab)
+        presenter.teardown()
+        presenter.widget.close()
+        presenter.widget.deleteLater()
+        QCoreApplication.sendPostedEvents(presenter.widget, QEvent.Type.DeferredDelete)
 
 
 def _response(body: str) -> ResponseData:
@@ -57,7 +65,7 @@ def _finish_after_chunk_then_flush(presenter: TabsPresenter, tab, body: str) -> 
     """
     presenter._on_chunk_received(tab, body)
     presenter._on_request_finished(tab, _response(body))
-    QTest.qWait(presenter._chunk_flush_ms + 50)
+    wait_past_timer(presenter._chunk_flush_ms + 50)
     return tab.response_view.body_view.toPlainText()
 
 
@@ -82,7 +90,10 @@ def test_stream_flush_before_finish_still_shows_body_once(presenter_with_tab) ->
     """Mid-request flush remains; final display_response replaces with one body."""
     presenter, tab = presenter_with_tab
     presenter._on_chunk_received(tab, _BODY)
-    QTest.qWait(presenter._chunk_flush_ms + 50)
+    wait_until(
+        lambda: tab.response_view.body_view.toPlainText() == _BODY,
+        timeout=1, interval=0.01, condition_name="streamed response body",
+    )
     assert tab.response_view.body_view.toPlainText() == _BODY
     presenter._on_request_finished(tab, _response(_BODY))
     assert tab.response_view.body_view.toPlainText() == _BODY
@@ -102,7 +113,7 @@ def test_error_discards_pending_chunk_flush(presenter_with_tab, caplog) -> None:
     ):
         presenter._on_request_error(tab, "connection refused")
     assert any("request_error" in r.message for r in caplog.records)
-    QTest.qWait(presenter._chunk_flush_ms + 50)
+    wait_past_timer(presenter._chunk_flush_ms + 50)
     assert tab.response_view.body_view.toPlainText() == ""
     assert id(tab) not in presenter._chunk_buffers
     assert id(tab) not in presenter._chunk_flush_timers

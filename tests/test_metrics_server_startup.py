@@ -2,15 +2,14 @@
 
 import errno
 import socket
-import time
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication
 import pytest
 
 from pypost.core.qt.metrics import MetricsManager
 from pypost.core.server_bind import format_bind_error
+from tests.helpers.qt_wait import wait_for_port, wait_until
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -45,15 +44,7 @@ class TestMetricsServerStartup(unittest.TestCase):
         manager = MetricsManager()
         manager.start_server("127.0.0.1", port)
         try:
-            deadline = time.time() + 10.0
-            while time.time() < deadline:
-                QCoreApplication.processEvents()
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1.0):
-                        return
-                except OSError:
-                    time.sleep(0.05)
-            self.fail("Metrics server did not listen on port")
+            wait_for_port("127.0.0.1", port)
         finally:
             manager.stop_server()
 
@@ -65,10 +56,7 @@ class TestMetricsServerStartup(unittest.TestCase):
         manager.connect_start_failed(failures.append)
         try:
             manager.start_server("127.0.0.1", port)
-            deadline = time.time() + 10.0
-            while time.time() < deadline and not failures:
-                QCoreApplication.processEvents()
-                time.sleep(0.05)
+            wait_until(lambda: bool(failures), timeout=10, condition_name="metrics bind error")
             self.assertEqual(len(failures), 1)
             self.assertIn(str(port), failures[0])
         finally:
@@ -80,10 +68,10 @@ class TestMetricsServerStartup(unittest.TestCase):
         manager = MetricsManager()
         try:
             manager.start_server("127.0.0.1", port)
-            deadline = time.time() + 10.0
-            while time.time() < deadline and manager._pending_start_failure is None:
-                QCoreApplication.processEvents()
-                time.sleep(0.05)
+            wait_until(
+                lambda: manager._pending_start_failure is not None, timeout=10,
+                condition_name="pending metrics startup failure",
+            )
             self.assertIsNotNone(manager._pending_start_failure)
             failures: list[str] = []
             manager.connect_start_failed(failures.append)

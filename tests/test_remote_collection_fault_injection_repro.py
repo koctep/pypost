@@ -43,6 +43,7 @@ from tests.helpers.remote_collection_faults import (
     raise_from_truncated_json,
     truncated_json_side_effect,
 )
+from tests.helpers.qt_wait import wait_until
 
 logger = logging.getLogger(__name__)
 
@@ -59,25 +60,19 @@ def _ensure_qapp() -> QCoreApplication:
 
 
 def _wait_for_manifest_discovery(dialog: Any, qapp: Any, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while getattr(dialog, "_active_discovery_worker", None) is not None:
-        if time.monotonic() >= deadline:
-            break
-        qapp.processEvents()
-        time.sleep(0.02)
-    for _ in range(5):
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(
+        lambda: getattr(dialog, "_active_discovery_worker", None) is None,
+        timeout=timeout_s, interval=0.02, condition_name="manifest discovery",
+    )
+    qapp.processEvents()
 
 
 def _wait_for_fetch_idle(dialog: Any, qapp: Any, timeout_s: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-        qapp.processEvents()
-        time.sleep(0.02)
-    for _ in range(5):
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(
+        lambda: dialog._active_fetch_worker is None,
+        timeout=timeout_s, interval=0.02, condition_name="collection fetch idle",
+    )
+    qapp.processEvents()
 
 
 def _select_remote_and_await_error(
@@ -255,10 +250,7 @@ def test_cancel_during_mid_stream_aborts_without_fetch_failure(qapp: Any) -> Non
         _wait_for_manifest_discovery(dialog, qapp)
         dialog.collection_combo.setCurrentIndex(1)
 
-        deadline = time.monotonic() + 2.0
-        while not entered.is_set() and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
+        wait_until(entered.is_set, timeout=2, interval=0.02, condition_name="mid-stream read")
         assert entered.is_set(), "mid-stream read must start before cancel"
 
         gen_before = dialog._fetch_generation
@@ -267,10 +259,11 @@ def test_cancel_during_mid_stream_aborts_without_fetch_failure(qapp: Any) -> Non
         qapp.processEvents()
 
         # Wait for worker teardown after abort.
-        deadline = time.monotonic() + ABORT_ELAPSED_LIMIT_S + 1.0
-        while dialog._active_fetch_worker is not None and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(0.02)
+        wait_until(
+            lambda: dialog._active_fetch_worker is None,
+            timeout=ABORT_ELAPSED_LIMIT_S + 1.0, interval=0.02,
+            condition_name="collection fetch idle",
+        )
         elapsed = time.monotonic() - t0
 
         assert elapsed < ABORT_ELAPSED_LIMIT_S + 0.5, (
@@ -290,13 +283,6 @@ def test_cancel_during_mid_stream_aborts_without_fetch_failure(qapp: Any) -> Non
         dialog.close()
 
 
-def _drain_queued_signals(app: QCoreApplication, rounds: int = 20) -> None:
-    """Deliver cross-thread QueuedConnection signals after a QThread finishes."""
-    for _ in range(rounds):
-        app.processEvents()
-        time.sleep(0.01)
-
-
 @pytest.mark.timeout(30)
 def test_fetch_worker_emits_failed_for_truncated_json() -> None:
     """CollectionFetchWorker must emit fetch_failed for CollectionSerializationError."""
@@ -314,7 +300,8 @@ def test_fetch_worker_emits_failed_for_truncated_json() -> None:
     worker.fetch_failed.connect(lambda exc, _gen: failures.append(exc))
     worker.start()
     assert worker.wait(5000), "worker must finish after serialization fault"
-    _drain_queued_signals(app)
+    wait_until(lambda: bool(failures), timeout=1, interval=0.01, condition_name="fetch failure")
+    app.processEvents()
     assert len(failures) == 1
     assert isinstance(failures[0], CollectionSerializationError)
 
@@ -336,6 +323,7 @@ def test_fetch_worker_emits_failed_for_connection_reset() -> None:
     worker.fetch_failed.connect(lambda exc, _gen: failures.append(exc))
     worker.start()
     assert worker.wait(5000), "worker must finish after connection reset"
-    _drain_queued_signals(app)
+    wait_until(lambda: bool(failures), timeout=1, interval=0.01, condition_name="fetch failure")
+    app.processEvents()
     assert len(failures) == 1
     assert isinstance(failures[0], ConnectionResetError)

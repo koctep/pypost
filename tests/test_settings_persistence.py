@@ -14,12 +14,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtTest import QTest
-
 from pypost.core.config_manager import ConfigManager
 from pypost.core.qt.state_manager import StateManager
 from pypost.models.settings import AppSettings
 from pypost.ui.dialogs.settings_dialog import SettingsDialog
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -186,7 +185,7 @@ def test_state_manager_debounced_save_persists_after_timer(qapp):  # noqa: ARG00
             with patch.object(cm, "save_config", wraps=cm.save_config) as wrapped:
                 sm.set_expanded_collections(["debounced"])
                 wrapped.assert_not_called()
-                QTest.qWait(350)
+                wait_until(lambda: wrapped.called, timeout=1, condition_name="debounced save")
                 wrapped.assert_called_once()
 
             sm2 = StateManager(ConfigManager())

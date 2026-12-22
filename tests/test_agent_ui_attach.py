@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -25,17 +23,13 @@ from pypost.agent.attach_ipc import (
     default_attach_endpoint,
 )
 from pypost.agent.ui_actions_mcp import main
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(30)
 
 
 def _pump_until(done: threading.Event, *, timeout_s: float = 10.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not done.is_set():
-        if time.monotonic() >= deadline:
-            pytest.fail("timed out waiting for attach worker")
-        QCoreApplication.processEvents()
-        time.sleep(0.01)
+    wait_until(done.is_set, timeout=timeout_s, interval=0.01, condition_name="attach worker")
 
 
 def test_cli_accepts_attach_mode(capsys: pytest.CaptureFixture[str]) -> None:
@@ -380,6 +374,7 @@ def test_attach_host_stop_unbinds_client(
         box: dict[str, object] = {}
         done = threading.Event()
         stop_gate = threading.Event()
+        stopped = threading.Event()
 
         def worker() -> None:
             client = AttachClientSession(endpoint=endpoint)
@@ -387,7 +382,7 @@ def test_attach_host_stop_unbinds_client(
                 client.connect()
                 stop_gate.set()
                 # Wait until host.stop() has torn down the peer.
-                time.sleep(0.2)
+                assert stopped.wait(timeout=5.0), "host did not stop"
                 try:
                     client.ui_click("missing")
                     box["ui_error"] = None
@@ -408,8 +403,9 @@ def test_attach_host_stop_unbinds_client(
                 done.set()
 
         threading.Thread(target=worker, daemon=True).start()
-        assert stop_gate.wait(timeout=5.0), "client never connected"
+        wait_until(stop_gate.is_set, timeout=5, interval=0.01, condition_name="client connected")
         host.stop()
+        stopped.set()
         _pump_until(done)
         assert box.get("ok") is True, f"host-stop worker failed: {box!r}"
         assert box.get("ui_error") is not None, (

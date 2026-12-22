@@ -67,6 +67,7 @@ from pypost.ui.presenters.websocket_presenter import WebSocketPresenter
 from pypost.ui.presenters.tabs_presenter import TabsPresenter
 from pypost.ui.presenters.collections_presenter import CollectionsPresenter
 from pypost.ui.widgets.new_tab_protocol_picker import TabProtocol
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -505,12 +506,14 @@ def test_presenter_open_state_survives_bounded_event_processing(
 
         # Bounded pump: silent mock emits no callbacks while Open state is observed.
         deadline = time.monotonic() + 0.5
-        while time.monotonic() < deadline:
-            qapp.processEvents()
+
+        def remained_open() -> bool:
             assert controller.state == SessionState.OPEN
             assert connect_btn.text() == "Disconnect"
             assert send_btn.isEnabled()
-            time.sleep(0.01)
+            return time.monotonic() >= deadline
+
+        wait_until(remained_open, timeout=1, interval=0.01, condition_name="stable open state")
 
         assert connect_btn.text() == "Disconnect"
         assert send_btn.isEnabled()
@@ -595,10 +598,10 @@ def test_presenter_secret_masking_and_batched_ingestion(qapp: QApplication):
         )
         controller.frame_received.emit(raw_in)
 
-        # Prior to 33ms timer firing, model should not have appended (or batched)
-        # Let Qt event loop process the 33ms flush timer
-        time.sleep(0.05)
-        qapp.processEvents()
+        wait_until(
+            lambda: stream_model.rowCount() == 2, timeout=1, interval=0.01,
+            condition_name="stream batch flush",
+        )
 
         # Verify stream model has 2 rows
         assert stream_model.rowCount() == 2

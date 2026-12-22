@@ -2345,18 +2345,6 @@
       "reason": "Existing occurrence deferred to avoid unrelated test behavior edits."
     },
     {
-      "path": "tests/test_mcp_builtin_startup.py",
-      "code": "W391",
-      "message": [
-        "blank line at end of file"
-      ],
-      "source": [
-        ""
-      ],
-      "count": 1,
-      "reason": "Existing occurrence deferred to avoid unrelated test behavior edits."
-    },
-    {
       "path": "tests/test_mcp_library_collection_pypost_1280_repro.py",
       "code": "E127",
       "message": [
@@ -2924,19 +2912,6 @@
       ],
       "source": [
         "def _listen_addresses_for_port(port: int) -> set[str]:"
-      ],
-      "count": 1,
-      "reason": "Existing occurrence deferred to avoid unrelated test behavior edits."
-    },
-    {
-      "path": "tests/test_server_bind_host_integration.py",
-      "code": "E302",
-      "message": [
-        "expected 2 blank lines, found 1"
-      ],
-      "source": [
-        "def _wait_for_listen(host: str, port: int, timeout: float = ",
-        "10.0) -> None:"
       ],
       "count": 1,
       "reason": "Existing occurrence deferred to avoid unrelated test behavior edits."

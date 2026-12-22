@@ -16,7 +16,6 @@ thread, construction would hang until pytest timeout.
 from __future__ import annotations
 
 import threading
-import time
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -28,18 +27,9 @@ from pypost.models.models import Collection, Environment
 from pypost.ui.dialogs.import_collection_variables_dialog import (
     ImportCollectionVariablesDialog,
 )
+from tests.helpers.qt_wait import wait_until
 
 pytestmark = [pytest.mark.timeout(30)]
-
-
-def _wait_until(predicate: Any, qapp: Any, timeout_s: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        qapp.processEvents()
-        time.sleep(0.02)
-    return predicate()
 
 
 @pytest.mark.timeout(30)
@@ -103,11 +93,11 @@ def test_dialog_init_does_not_block_on_slow_manifest_discovery(qapp: Any) -> Non
         )
 
         # list_connections must never run on the UI/main thread.
-        assert _wait_until(
+        wait_until(
             list_connections_entered.is_set,
-            qapp,
-            timeout_s=5.0,
-        ), "Background discovery must invoke list_connections"
+            timeout=5, interval=0.02,
+            condition_name="Background discovery must invoke list_connections",
+        )
         assert list_connections_threads, "list_connections was never called"
         assert all(t is not main_thread for t in list_connections_threads), (
             "list_connections must run off the UI thread; "
@@ -115,14 +105,14 @@ def test_dialog_init_does_not_block_on_slow_manifest_discovery(qapp: Any) -> Non
         )
 
         # Remote entry appears only after async discovery completes.
-        assert _wait_until(
+        wait_until(
             lambda: any(
                 "RemoteCol" in dialog.collection_combo.itemText(i)
                 for i in range(dialog.collection_combo.count())
             ),
-            qapp,
-            timeout_s=5.0,
-        ), "Remote library collections must appear after background discovery"
+            timeout=5, interval=0.02,
+            condition_name="Remote library collections must appear after background discovery",
+        )
     finally:
         release_list_connections.set()
         worker = getattr(dialog, "_active_discovery_worker", None)
